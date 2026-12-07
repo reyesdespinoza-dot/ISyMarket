@@ -38,6 +38,9 @@ async function store(env: ReturnType<typeof setup>, handlePrefix = "pancho") {
   const slug = "abarrotes-" + Math.random().toString(36).slice(2, 8);
   const site = await merchant.call("POST", "/v1/sites", { provider_id: prov.json.id, slug, ...SPEC });
   expect(site.status).toBe(201);
+  // el comerciante es el titular de la cuenta pey del fixture (ruta OWN_ACCOUNT): sin eso,
+  // §3.3 de los términos bloquea el cobro — igual que en producción
+  env.cfg.accountOwnerHandle = (env.h.db.query("SELECT handle FROM users WHERE id = ?").get(merchant.id) as { handle: string }).handle;
   return { merchant, siteId: site.json.id as string, slug, providerId: prov.json.id as string };
 }
 
@@ -181,4 +184,172 @@ test("la clienta queda en la bitácora y la cadena sigue verificando", async () 
 
   const chain = verifyChain(env.h.db);
   expect(chain.ok).toBe(true);
+});
+
+/* ------------------------------------------------------------------ *
+ * FASE 2 — abonos: el dinero real que baja la libreta, centavo a centavo.
+ * El camino es el de producción: cobro → webhook firmado → verificación contra pey.
+ * ------------------------------------------------------------------ */
+
+/** publicView no expone ids internos de pey (correcto); la prueba los lee del estado real. */
+const qrOf = (env: ReturnType<typeof setup>, paymentId: string) =>
+  (env.h.db.query("SELECT pey_qr_id FROM order_payments WHERE id = ?").get(paymentId) as { pey_qr_id: string }).pey_qr_id;
+
+const postHook = async (env: ReturnType<typeof setup>, hook: { headers: Headers; body: string }) => {
+  const res = await env.h.app(new Request("http://t/v1/webhooks/pey", { method: "POST", headers: hook.headers, body: hook.body }));
+  return { status: res.status, json: await res.json() };
+};
+
+async function customer(env: ReturnType<typeof setup>, s: Awaited<ReturnType<typeof store>>, name = "Chonita") {
+  const c = await s.merchant.call("POST", `/v1/sites/${s.siteId}/customers`, { display_name: name });
+  expect(c.status).toBe(201);
+  return c.json.id as string;
+}
+
+async function abono(merchant: Client, orderId: string, hook: ReturnType<typeof FixturePeyClient.prototype.payQr> | unknown) {
+  void merchant; void hook;
+}
+
+test("abono de 50 sobre 210: la libreta baja a 160 y nada se declara cobrado de más", async () => {
+  const env = setup();
+  const s = await store(env);
+  const chonita = await customer(env, s);
+  const o = await fiado(s.merchant, s.siteId, chonita, 21000, { concept: "Semana de despensa" });
+  expect(o.balance_cents).toBe(21000);
+
+  const p1 = await s.merchant.call("POST", `/v1/orders/${o.id}/pay`, { method: "QR", amount_cents: 5000 });
+  expect(p1.status).toBe(201);
+  expect(p1.json.payment.amount_cents).toBe(5000);
+  const r1 = await postHook(env, env.pey.payQr(qrOf(env, p1.json.payment.id), SECRET));
+  expect(r1.status).toBe(200);
+
+  let ord = await s.merchant.call("GET", `/v1/orders/${o.id}`);
+  expect(ord.json.status).toBe("OPEN"); // el abono no liquida la deuda
+  expect(ord.json.paid_cents).toBe(5000);
+  expect(ord.json.balance_cents).toBe(16000);
+
+  const list = await s.merchant.call("GET", `/v1/sites/${s.siteId}/customers`);
+  expect(list.json.customers[0].outstanding_cents).toBe(16000);
+
+  const sum = await s.merchant.call("GET", `/v1/sites/${s.siteId}/accounting/summary`);
+  expect(sum.json.metrics.collected_simulated_cents).toBe(5000);
+  expect(sum.json.metrics.receivable_cents).toBe(16000);
+  const rec = await s.merchant.call("GET", `/v1/sites/${s.siteId}/accounting/reconcile`);
+  expect(rec.json.ok).toBe(true);
+  expect(rec.json.ar_mismatch_cents).toBe(0);
+});
+
+test("liquidación: el resto (sin monto) cierra a Pagado, libreta 0 y recibo", async () => {
+  const env = setup();
+  const s = await store(env);
+  const chonita = await customer(env, s);
+  const o = await fiado(s.merchant, s.siteId, chonita, 21000);
+
+  const p1 = await s.merchant.call("POST", `/v1/orders/${o.id}/pay`, { method: "QR", amount_cents: 5000 });
+  await postHook(env, env.pey.payQr(qrOf(env, p1.json.payment.id), SECRET));
+
+  // sin monto explícito, el servidor cobra exactamente lo que queda: no se puede pasarse
+  const p2 = await s.merchant.call("POST", `/v1/orders/${o.id}/pay`, { method: "QR" });
+  expect(p2.json.payment.amount_cents).toBe(16000);
+  await postHook(env, env.pey.payQr(qrOf(env, p2.json.payment.id), SECRET));
+
+  const ord = await s.merchant.call("GET", `/v1/orders/${o.id}`);
+  expect(ord.json.status).toBe("PAID");
+  expect(ord.json.paid_cents).toBe(21000);
+  expect(ord.json.balance_cents).toBe(0);
+
+  const detail = await s.merchant.call("GET", `/v1/sites/${s.siteId}/customers/${chonita}`);
+  expect(detail.json.outstanding_cents).toBe(0);
+
+  const rec = await s.merchant.call("GET", `/v1/sites/${s.siteId}/accounting/reconcile`);
+  expect(rec.json.ok).toBe(true);
+  expect(rec.json.ar_mismatch_cents).toBe(0);
+  const chain = verifyChain(env.h.db);
+  expect(chain.ok).toBe(true);
+});
+
+test("el mismo webhook entregado dos veces cuenta el abono una sola vez", async () => {
+  const env = setup();
+  const s = await store(env);
+  const chonita = await customer(env, s);
+  const o = await fiado(s.merchant, s.siteId, chonita, 21000);
+  const p = await s.merchant.call("POST", `/v1/orders/${o.id}/pay`, { method: "QR", amount_cents: 5000 });
+  const hook = env.pey.payQr(qrOf(env, p.json.payment.id), SECRET);
+  expect((await postHook(env, hook)).status).toBe(200);
+  const delivered = await postHook(env, hook);
+  expect(delivered.status).toBe(200);
+
+  const ord = await s.merchant.call("GET", `/v1/orders/${o.id}`);
+  expect(ord.json.paid_cents).toBe(5000);
+  const sum = await s.merchant.call("GET", `/v1/sites/${s.siteId}/accounting/summary`);
+  expect(sum.json.metrics.collected_simulated_cents).toBe(5000);
+});
+
+test("un cobro no puede exceder el saldo ni ser de cero centavos", async () => {
+  const env = setup();
+  const s = await store(env);
+  const chonita = await customer(env, s);
+  const o = await fiado(s.merchant, s.siteId, chonita, 21000);
+
+  const tooMuch = await s.merchant.call("POST", `/v1/orders/${o.id}/pay`, { method: "QR", amount_cents: 21001 });
+  expect(tooMuch.status).toBe(400);
+  const zero = await s.merchant.call("POST", `/v1/orders/${o.id}/pay`, { method: "QR", amount_cents: 0 });
+  expect(zero.status).toBe(400);
+  // medio peso de abono es un abono válido: el centavo de la demo ya demostró que pey lo acepta
+  const fiftyCents = await s.merchant.call("POST", `/v1/orders/${o.id}/pay`, { method: "QR", amount_cents: 50 });
+  expect(fiftyCents.status).toBe(201);
+});
+
+test("QR vencido: la deuda no vence; el mismo pedido admite cobro nuevo y el tardío cae en revisión", async () => {
+  const env = setup();
+  const s = await store(env);
+  const chonita = await customer(env, s);
+  const o = await fiado(s.merchant, s.siteId, chonita, 21000);
+
+  // cobro A de 10000 que nadie paga, y que expira (se adelanta el reloj del cobro: white-box en la expiración)
+  const a = await s.merchant.call("POST", `/v1/orders/${o.id}/pay`, { method: "QR", amount_cents: 10000 });
+  const paymentA = a.json.payment as { id: string };
+  const past = new Date(Date.now() - 1000).toISOString();
+  env.h.db.query("UPDATE order_payments SET expires_at = ? WHERE id = ?").run(past, paymentA.id);
+
+  const refresh = await s.merchant.call("POST", `/v1/orders/${o.id}/refresh`);
+  expect(refresh.status).toBe(201); // POST con efecto: 201, como el resto de la API
+  expect(refresh.json.payment.status).toBe("EXPIRED");
+  // venció el QR, no la deuda: la libreta sigue igual
+  let detail = await s.merchant.call("GET", `/v1/sites/${s.siteId}/customers/${chonita}`);
+  expect(detail.json.outstanding_cents).toBe(21000);
+
+  // cobro B por TODO el resto sobre el MISMO pedido (T25 en vivo: el A vencido ya no bloquea)
+  const b = await s.merchant.call("POST", `/v1/orders/${o.id}/pay`, { method: "QR" });
+  expect(b.json.payment.amount_cents).toBe(21000);
+  await postHook(env, env.pey.payQr(qrOf(env, b.json.payment.id), SECRET));
+  let ord = await s.merchant.call("GET", `/v1/orders/${o.id}`);
+  expect(ord.json.status).toBe("PAID");
+  expect(ord.json.paid_cents).toBe(21000);
+
+  // tarde pero con dinero real: el A que nadie canceló en el banco se paga después de cerrada
+  await postHook(env, env.pey.payQr(qrOf(env, paymentA.id), SECRET));
+  ord = await s.merchant.call("GET", `/v1/orders/${o.id}`);
+  expect(ord.json.paid_cents).toBe(21000); // no se acredita: quedaría 31000
+  const sum = await s.merchant.call("GET", `/v1/sites/${s.siteId}/accounting/summary`);
+  expect(sum.json.metrics.collected_simulated_cents).toBe(21000); // ni un centavo fantasma
+  const anomaly = env.h.db.query("SELECT kind FROM order_anomalies WHERE kind IN ('SURPLUS_PAYMENT','PAYMENT_AFTER_CLOSE') ORDER BY created_at DESC LIMIT 1").get() as { kind: string } | null;
+  expect(anomaly?.kind).toBeTruthy();
+  const rec = await s.merchant.call("GET", `/v1/sites/${s.siteId}/accounting/reconcile`);
+  expect(rec.json.ok).toBe(true);
+  expect(rec.json.ar_mismatch_cents).toBe(0);
+});
+
+test("un fiado con abonos asentados no se cancela a lo tonto", async () => {
+  const env = setup();
+  const s = await store(env);
+  const chonita = await customer(env, s);
+  const o = await fiado(s.merchant, s.siteId, chonita, 21000);
+  const p = await s.merchant.call("POST", `/v1/orders/${o.id}/pay`, { method: "QR", amount_cents: 5000 });
+  await postHook(env, env.pey.payQr(qrOf(env, p.json.payment.id), SECRET));
+
+  const cancel = await s.merchant.call("POST", `/v1/orders/${o.id}/cancel`, { reason: "error" });
+  expect(cancel.status).toBe(409);
+  const detail = await s.merchant.call("GET", `/v1/sites/${s.siteId}/customers/${chonita}`);
+  expect(detail.json.outstanding_cents).toBe(16000); // la libreta quedó intacta
 });

@@ -74,6 +74,8 @@ function publicView(db: DB, o: Record<string, any>) {
     shipping_cents: o.shipping_cents ?? 0,
     delivery: typeof o.delivery === "string" && o.delivery ? JSON.parse(o.delivery) : {},
     total_cents: o.total_cents,
+    paid_cents: o.paid_cents ?? 0,
+    balance_cents: o.status === "OPEN" ? Math.max(0, o.total_cents - (o.paid_cents || 0)) : 0,
     concept: o.concept,
     customer_id: o.customer_id ?? null,
     due_at: o.due_at ?? null,
@@ -396,8 +398,16 @@ export async function payOrder(db: DB, cfg: PaymentsConfig, urls: CommerceUrls, 
     if (!role) throw notFound("order not found");
     if (role === "MERCHANT" && !who.principal?.scopes.has("payment:write")) throw new MarketError(403, "FORBIDDEN", "missing scope payment:write");
     if (o.status !== "OPEN") throw conflict(`order is ${o.status}`, o.status === "PAID" ? "ALREADY_PAID" : "INVALID_STATE");
+    // Abono (compose FASE 2): the charge amount is chosen against the outstanding balance, never
+    // against the order total. Default = everything she still owes; the server caps it there.
+    const remaining = o.total_cents - (o.paid_cents || 0);
+    if (remaining <= 0) throw conflict("nothing left to charge on this order", "INVALID_STATE");
+    const requestedAmount = body.amount_cents === undefined ? remaining : body.amount_cents;
+    if (typeof requestedAmount !== "number" || !Number.isInteger(requestedAmount)) throw invalid("amount_cents must be an integer");
+    if (requestedAmount < 1 || requestedAmount > remaining) throw invalid(`amount_cents must be 1..${remaining}`); // pey acepta el centavo de la demo; el techo es el saldo real
     expireStaleOrderPayments(db, orderId);
-    const open = db.query("SELECT id, status FROM order_payments WHERE order_id = ? AND status IN ('CREATING','REQUESTED','AWAITING_BANK','UNKNOWN','CONFIRMED')").get(orderId) as
+    // One intent in flight; settled abonos (CONFIRMED) are history and never block the next one.
+    const open = db.query("SELECT id, status FROM order_payments WHERE order_id = ? AND status IN ('CREATING','REQUESTED','AWAITING_BANK','UNKNOWN')").get(orderId) as
       | { id: string; status: string }
       | null;
     if (open) return { existing: open.id };
@@ -415,9 +425,9 @@ export async function payOrder(db: DB, cfg: PaymentsConfig, urls: CommerceUrls, 
     db.query(
       `INSERT INTO order_payments (id, order_id, amount_cents, method, payout_route, bank_account_id, num_ref, expires_at, status, live, created_at, updated_at)
        VALUES (?,?,?,?,?,?,?,?,'CREATING',?,?,?)`,
-    ).run(id, orderId, o.total_cents, method, route.route, route.bankAccountId ?? null, numRef, expires, client.live ? 1 : 0, now, now);
-    appendEvent(db, { actor: role === "MERCHANT" ? who.principal!.userId : "buyer", type: "order.payment_requested", entity: "order", entityId: orderId, data: { order_payment_id: id, method, amount_cents: o.total_cents, payout_route: route.route, live: client.live } });
-    return { id, numRef, amount: o.total_cents as number, concept: String(o.concept), bankAccountId: route.bankAccountId };
+    ).run(id, orderId, requestedAmount, method, route.route, route.bankAccountId ?? null, numRef, expires, client.live ? 1 : 0, now, now);
+    appendEvent(db, { actor: role === "MERCHANT" ? who.principal!.userId : "buyer", type: "order.payment_requested", entity: "order", entityId: orderId, data: { order_payment_id: id, method, amount_cents: requestedAmount, outstanding_before_cents: remaining, payout_route: route.route, live: client.live } });
+    return { id, numRef, amount: requestedAmount, concept: String(o.concept), bankAccountId: route.bankAccountId };
   }).immediate();
 
   if ("existing" in created) return getOrder(db, orderId, who);
@@ -492,18 +502,42 @@ async function verifyOrderTx(db: DB, client: PeyClient, orderPaymentId: string, 
       return "REJECTED";
     }
     const now = nowIso();
-    const hasSettlement = db.query("SELECT 1 FROM order_transactions WHERE order_payment_id = ? AND role = 'SETTLEMENT'").get(orderPaymentId);
-    if (hasSettlement || paidCents !== cur.amount_cents) {
-      db.query("INSERT INTO order_transactions (transaction_id, order_payment_id, role, amount_cents, payment_method, date_paid, verified_at) VALUES (?,?,'EXTRA',?,?,?,?)").run(transactionId, orderPaymentId, paidCents, tx.paymentMethod ?? "?", tx.datePaid ?? null, now);
-      anomaly(db, orderPaymentId, hasSettlement ? "EXTRA_PAYMENT" : "AMOUNT_MISMATCH", `transaction ${transactionId} paid ${paidCents} centavos; order total ${cur.amount_cents}`);
+    const ord = db.query("SELECT total_cents, paid_cents, status FROM orders WHERE id = ?").get(cur.order_id) as { total_cents: number; paid_cents: number; status: string };
+    // Money arriving after the order closed (late QR on a CANCELLED or PAID order) matched a real
+    // charge, so the payment happened — but it has no open obligation to settle against. It stays in
+    // review exactly like the surplus; it is never booked against a reversed tab.
+    if (ord.status !== "OPEN") {
+      db.query("INSERT INTO order_transactions (transaction_id, order_payment_id, role, amount_cents, payment_method, date_paid, verified_at) VALUES (?,?,'EXTRA',?,?,?,?)").run(transactionId, orderPaymentId, paidCents, tx.paymentMethod ?? "CODI", tx.datePaid ?? null, now);
+      anomaly(db, orderPaymentId, "PAYMENT_AFTER_CLOSE", `transaction ${transactionId} paid ${paidCents} centavos; the order is ${ord.status}: the money stays in review`);
       return "EXTRA";
     }
+    const remaining = Math.max(0, ord.total_cents - (ord.paid_cents || 0));
+    const hasSettlement = db.query("SELECT 1 FROM order_transactions WHERE order_payment_id = ? AND role = 'SETTLEMENT'").get(orderPaymentId);
+    if (hasSettlement) {
+      db.query("INSERT INTO order_transactions (transaction_id, order_payment_id, role, amount_cents, payment_method, date_paid, verified_at) VALUES (?,?,'EXTRA',?,?,?,?)").run(transactionId, orderPaymentId, paidCents, tx.paymentMethod ?? "?", tx.datePaid ?? null, now);
+      anomaly(db, orderPaymentId, "EXTRA_PAYMENT", `transaction ${transactionId} paid ${paidCents} centavos on an already-settled charge`);
+      return "EXTRA";
+    }
+    if (paidCents !== cur.amount_cents) {
+      db.query("INSERT INTO order_transactions (transaction_id, order_payment_id, role, amount_cents, payment_method, date_paid, verified_at) VALUES (?,?,'EXTRA',?,?,?,?)").run(transactionId, orderPaymentId, paidCents, tx.paymentMethod ?? "?", tx.datePaid ?? null, now);
+      anomaly(db, orderPaymentId, "AMOUNT_MISMATCH", `transaction ${transactionId} paid ${paidCents} centavos; the charge asked for ${cur.amount_cents}`);
+      return "EXTRA";
+    }
+    // Abono guard: a settlement that cannot belong to this order's outstanding balance (a late
+    // payment racing a newer abono) stays in review — recorded, never credited, no virtual saldo.
+    if (paidCents > remaining) {
+      db.query("INSERT INTO order_transactions (transaction_id, order_payment_id, role, amount_cents, payment_method, date_paid, verified_at) VALUES (?,?,'EXTRA',?,?,?,?)").run(transactionId, orderPaymentId, paidCents, tx.paymentMethod ?? "CODI", tx.datePaid ?? null, now);
+      anomaly(db, orderPaymentId, "SURPLUS_PAYMENT", `transaction ${transactionId} paid ${paidCents} centavos; the outstanding balance was ${remaining}: the surplus stays in review, it is not credited`);
+      return "EXTRA";
+    }
+    const newPaidCents = (ord.paid_cents || 0) + paidCents;
     db.query("INSERT INTO order_transactions (transaction_id, order_payment_id, role, amount_cents, payment_method, date_paid, verified_at) VALUES (?,?,'SETTLEMENT',?,?,?,?)").run(transactionId, orderPaymentId, paidCents, tx.paymentMethod ?? "CODI", tx.datePaid ?? null, now);
     db.query("UPDATE order_payments SET status = 'CONFIRMED', updated_at = ? WHERE id = ?").run(now, orderPaymentId);
-    db.query("UPDATE orders SET status = 'PAID', updated_at = ? WHERE id = ? AND status = 'OPEN'").run(now, cur.order_id);
+    db.query("UPDATE orders SET paid_cents = ?, updated_at = ? WHERE id = ?").run(newPaidCents, now, cur.order_id);
+    if (newPaidCents >= ord.total_cents) db.query("UPDATE orders SET status = 'PAID', updated_at = ? WHERE id = ? AND status = 'OPEN'").run(now, cur.order_id);
     const ordSite = db.query("SELECT o.site_id, s.provider_id FROM orders o JOIN sites s ON s.id = o.site_id WHERE o.id = ?").get(cur.order_id) as { site_id: string; provider_id: string };
     recordOrderPaymentInTx(db, ordSite.site_id, ordSite.provider_id, cur.order_id, transactionId, paidCents, cur.live === 1, "pey");
-    appendEvent(db, { actor: "pey", type: "order.paid", entity: "order", entityId: cur.order_id, data: { order_payment_id: orderPaymentId, transaction_id: transactionId, amount_cents: paidCents, payment_method: tx.paymentMethod ?? "CODI", live: cur.live === 1 } });
+    appendEvent(db, { actor: "pey", type: "order.paid", entity: "order", entityId: cur.order_id, data: { order_payment_id: orderPaymentId, transaction_id: transactionId, amount_cents: paidCents, paid_total_cents: newPaidCents, outstanding_after_cents: Math.max(0, ord.total_cents - newPaidCents), payment_method: tx.paymentMethod ?? "CODI", live: cur.live === 1 } });
     return "CONFIRMED";
   }).immediate();
 }
@@ -572,6 +606,9 @@ export function cancelOrder(db: DB, p: Principal, orderId: string) {
     if (o.status !== "OPEN") throw conflict(`order is ${o.status}`, "INVALID_STATE");
     const live = db.query("SELECT 1 FROM order_payments WHERE order_id = ? AND status IN ('AWAITING_BANK','CONFIRMED')").get(orderId);
     if (live) throw conflict("a payment is being settled for this order", "INVALID_STATE");
+    // A tab with settled abonos is financial history, not a disposable draft: it stays until a
+    // refund policy exists (compose FASE 2: sobrantes y reversiones requieren revisión, no borrado).
+    if ((o.paid_cents ?? 0) > 0) throw conflict("this order already has settled payments; cancelling it requires a refund policy", "INVALID_STATE");
     db.query("UPDATE orders SET status = 'CANCELLED', updated_at = ? WHERE id = ?").run(nowIso(), orderId);
     const siteRow = db.query("SELECT provider_id FROM sites WHERE id = ?").get(o.site_id) as { provider_id: string };
     releaseOrderInventoryInTx(db, o.site_id, orderId, p.userId);

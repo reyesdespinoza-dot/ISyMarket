@@ -35,7 +35,7 @@ function loadOwnedStore(db: DB, p: Principal, siteId: string) {
 /** The tab is derived, never stored: open orders of this customer in this store. */
 function tabOf(db: DB, customerId: string) {
   const t = db
-    .query("SELECT COUNT(*) n, COALESCE(SUM(total_cents),0) out_cents, MIN(due_at) next_due FROM orders WHERE customer_id = ? AND status = 'OPEN'")
+    .query("SELECT COUNT(*) n, COALESCE(SUM(total_cents - COALESCE(paid_cents,0)),0) out_cents, MIN(due_at) next_due FROM orders WHERE customer_id = ? AND status = 'OPEN'")
     .get(customerId) as { n: number; out_cents: number; next_due: string | null };
   return { open_orders: t.n, outstanding_cents: t.out_cents, next_due_at: t.next_due ?? null };
 }

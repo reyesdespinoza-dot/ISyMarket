@@ -487,6 +487,7 @@ CREATE TABLE IF NOT EXISTS orders (
   note            TEXT NOT NULL DEFAULT '',
   access_hash     TEXT NOT NULL,                        -- sha256 of the buyer's order token; the token is never stored
   status          TEXT NOT NULL CHECK (status IN ('OPEN','PAID','CANCELLED')),
+  paid_cents      INTEGER NOT NULL DEFAULT 0 CHECK (paid_cents >= 0), -- accumulated verified settlements (abonos)
   created_by      TEXT REFERENCES users(id),            -- the cashier for POS; NULL for anonymous online orders
   customer_id     TEXT REFERENCES customer_accounts(id),-- whose tab this posts to (NULL = anonymous / cash sale)
   due_at          TEXT,                                 -- optional promise date; a word, never money state
@@ -514,8 +515,10 @@ CREATE TABLE IF NOT EXISTS order_payments (
   created_at         TEXT NOT NULL,
   updated_at         TEXT NOT NULL
 );
+-- At most ONE payment intent in flight per order; abonos allow any number of CONFIRMED rows
+-- (each settled abono is history, not an open charge).
 CREATE UNIQUE INDEX IF NOT EXISTS order_payment_one_open ON order_payments(order_id)
-  WHERE status IN ('CREATING','REQUESTED','AWAITING_BANK','UNKNOWN','CONFIRMED');
+  WHERE status IN ('CREATING','REQUESTED','AWAITING_BANK','UNKNOWN');
 CREATE TABLE IF NOT EXISTS order_transactions (
   transaction_id   TEXT PRIMARY KEY,
   order_payment_id TEXT NOT NULL REFERENCES order_payments(id),
@@ -742,6 +745,11 @@ function migrate(db: DB) {
     // enforced in src/commerce/clientela.ts on every read and write.
     if (!orderCols.includes("customer_id")) db.exec("ALTER TABLE orders ADD COLUMN customer_id TEXT");
     if (!orderCols.includes("due_at")) db.exec("ALTER TABLE orders ADD COLUMN due_at TEXT");
+    if (!orderCols.includes("paid_cents")) db.exec("ALTER TABLE orders ADD COLUMN paid_cents INTEGER NOT NULL DEFAULT 0");
+    // Abonos (P0, FASE 2): the one-open index used to include CONFIRMED, which allowed at most one
+    // settled payment per order. A tab paid in parts needs any number of CONFIRMED rows, so the old
+    // index must go; SCHEMA recreates it below with CONFIRMED excluded from the open set.
+    db.exec("DROP INDEX IF EXISTS order_payment_one_open");
   }
   const prodCols = (db.query("SELECT name FROM pragma_table_info('site_products')").all() as Array<{ name: string }>).map((c) => c.name);
   if (prodCols.length) {
