@@ -614,6 +614,9 @@ export function createApp(db: DB, opts: AppOptions) {
       if (isGetOrHead && opts.webDir && /^\/studio\/?$/.test(url.pathname)) {
         return maybeHead(new Response(Bun.file(`${opts.webDir}/studio.html`), { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": webCsp, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" } }));
       }
+      if (isGetOrHead && opts.webDir && /^\/descubre\/?$/.test(url.pathname)) {
+        return maybeHead(new Response(Bun.file(`${opts.webDir}/descubre.html`), { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": webCsp, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" } }));
+      }
       if (isGetOrHead && opts.webDir && /^\/facil\/?$/.test(url.pathname)) {
         return maybeHead(new Response(Bun.file(`${opts.webDir}/facil.html`), { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": webCsp, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" } }));
       }
