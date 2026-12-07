@@ -17,7 +17,7 @@ Fechas (CDMX): postulación **10 dic 23:59** · entrega **12 dic 23:59** · resu
 | **P0** | Flujo guiado `/facil` (guía paso a paso con tooltips + progreso) | `DEMONSTRATED` | `tests/facil_logic.test.ts` + verificación en navegador |
 | **P0** | Sincronización real `/facil` → `DocumentIR`, `CatalogEngine`, `RightsGate` | `DEMONSTRATED` | `POST /v1/sites/:id/document/patch`, `tests/conversation_and_preview.test.ts` |
 | **P0** | Cobro CoDi/Pey QR + push + webhook + contabilidad (fixture) | `DEMONSTRATED` | `tests/commerce.test.ts`, `tests/conversation_and_preview.test.ts` |
-| **P0** | Cobro CoDi/Pey productivo con credenciales reales (§6.2, §6.3) | `BLOCKED` | Requiere alta humana en `pey.build`, CLABE y autorización §5.4 |
+| **P0** | Cobro CoDi/Pey real con credenciales reales | `DEMONSTRATED` (2026-12-07) | $0.01 cobrados con la cuenta demo de la Integradora (ruta `OWN_ACCOUNT`): QR real, pago en BBVA, **webhook firmado verificado**, transacción `01M99BBWD1J9Y5YAPVRQ113VWP`, recibo con SHA-256. Evidencia: `evidence/golive_20261207/`. Cobro para terceros: pendiente de alta productiva y §5.4 |
 | **P1** | Edición por conversación + consultas CoDIA (ventas, pedidos, stock) | `DEMONSTRATED` | `POST /v1/assistant/converse` (Gemini `gemini-4-hydrogen` si hay `GEMINI_API_KEY` o parser determinista local) |
 | **P1** | Preview embebido en AI Studio sin debilitar CSP en producción | `DEMONSTRATED` | `frame-ancestors` estricto `'self'` por defecto + `HEAD` 200 OK |
 | **P2** | App móvil nativa, Assistant Gateway externo (WhatsApp/ChatGPT/Muse), alianza de inferencia | `NOT_DEMONSTRATED` | **Roadmap futuro** — fuera del alcance actual del repositorio |
@@ -27,7 +27,7 @@ Fechas (CDMX): postulación **10 dic 23:59** · entrega **12 dic 23:59** · resu
 - [ ] **Solicitar acceso productivo pey ya** (persona moral o física con actividad empresarial, CLABE a su nombre) — HUMANO, ruta crítica
 - [ ] Consulta a `legal@pey.mx`: autorización §5.4 de los términos del API (plataforma cuyos proveedores cobran en cuentas propias) (§7.7). Sin ella, sólo la Integradora puede cobrar — HUMANO
 - [x] Código para generar mensajes de cobro CoDi (QR y push) y reaccionar al webhook — verificado en fixture
-- [ ] Ejecutar cobro real en producción con credenciales reales (§6.2, §6.3) — **BLOCKED** hasta tener acceso pey + autorización explícita del operador
+- [x] Ejecutar cobro real con credenciales reales — **HECHO el 2026-12-07** con la cuenta demo del operador: $0.01 MXN, confirmados por webhook firmado y transacción verificada (`evidence/golive_20261207/`). Cobrar a nombre de comercios de terceros sigue pendiente de alta productiva y autorización §5.4 — HUMANO
 - [ ] Postular el proyecto antes del 10 dic con integrantes vinculados (§4.3, §5.4) — HUMANO
 
 ## Entregables (§10.1)

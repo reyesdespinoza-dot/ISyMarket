@@ -1,0 +1,53 @@
+{
+  "nota": "todos los intentos quedaron registrados, incluidos los fallidos",
+  "cobros": [
+    {
+      "id": "opy_01m943jp4shncfmv99gq16bxvg",
+      "method": "QR",
+      "status": "FAILED",
+      "amount_cents": 1,
+      "pey_qr_id": null,
+      "created_at": "2026-12-05T22:00:47.513Z",
+      "expires_at": "2026-12-05T22:15:47.513Z",
+      "updated_at": "2026-12-05T22:00:50.169Z",
+      "live": 1,
+      "payout_route": "OWN_ACCOUNT"
+    },
+    {
+      "id": "opy_01m9447r9tm1d404kk4mybxecd",
+      "method": "LINK",
+      "status": "FAILED",
+      "amount_cents": 1,
+      "pey_qr_id": null,
+      "created_at": "2026-12-05T22:12:17.850Z",
+      "expires_at": "2026-12-06T22:12:17.850Z",
+      "updated_at": "2026-12-05T22:12:26.871Z",
+      "live": 1,
+      "payout_route": "OWN_ACCOUNT"
+    },
+    {
+      "id": "opy_01m98y5w0wjrc3f420yyzn2mqw",
+      "method": "QR",
+      "status": "EXPIRED",
+      "amount_cents": 1,
+      "pey_qr_id": "3539285400",
+      "created_at": "2026-12-07T19:02:36.828Z",
+      "expires_at": "2026-12-07T19:17:36.828Z",
+      "updated_at": "2026-12-07T22:39:17.449Z",
+      "live": 1,
+      "payout_route": "OWN_ACCOUNT"
+    },
+    {
+      "id": "opy_01m99ajkyqa8qhgj4q4z9kn18c",
+      "method": "QR",
+      "status": "CONFIRMED",
+      "amount_cents": 1,
+      "pey_qr_id": "351424e958",
+      "created_at": "2026-12-07T22:39:17.463Z",
+      "expires_at": "2026-12-07T23:39:17.463Z",
+      "updated_at": "2026-12-07T22:53:09.416Z",
+      "live": 1,
+      "payout_route": "OWN_ACCOUNT"
+    }
+  ]
+}

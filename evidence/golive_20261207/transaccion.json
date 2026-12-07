@@ -1,0 +1,14 @@
+{
+  "fuente": "GET /transaction de pey, verificado al confirmar",
+  "transacciones": [
+    {
+      "transaction_id": "01M99BBWD1J9Y5YAPVRQ113VWP",
+      "order_payment_id": "opy_01m99ajkyqa8qhgj4q4z9kn18c",
+      "role": "SETTLEMENT",
+      "amount_cents": 1,
+      "payment_method": "CODI",
+      "date_paid": 1796683985,
+      "verified_at": "2026-12-07T22:53:09.416Z"
+    }
+  ]
+}

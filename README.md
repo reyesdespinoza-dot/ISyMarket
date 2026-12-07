@@ -55,7 +55,7 @@ La propuesta es que cualquier comerciante pueda crear su tienda, gestionar su ca
 
 ISyMarket busca generar más oportunidades de cobro mediante Pey/CoDi, no sustituir ni revender el API de Pey. El diseño contempla pagos directos al comercio, sin custodia de fondos por ISyMarket y con autorización humana explícita para las operaciones sensibles.
 
-**Estado para el hackatón:** el prototipo y los recorridos de cobro simulados están demostrados en modo `fixture`. El cobro productivo sigue pendiente de credenciales y autorizaciones correspondientes; no se presenta como una integración financiera validada en producción.
+**Estado para el hackatón:** los recorridos simulados están demostrados en modo `fixture`, y el **2026-12-07 se ejecutó un cobro CoDi real de $0.01** con la cuenta demo de la Integradora: QR generado contra la API real, pago aprobado en BBVA y confirmación por webhook firmado con recibo verificable ([`evidence/golive_20261207/`](evidence/golive_20261207/)). Cobrar para comercios de terceros sigue pendiente de credenciales productivas y autorización §5.4; no se presenta como una integración financiera validada en producción.
 
 Consulta la [documentación del Hackatón México 2026](docs/HACKATHON.md) para conocer los requisitos, criterios de evaluación, entregables y estado de cumplimiento.
 
@@ -219,7 +219,7 @@ bun run src/mcp/workbench_stdio.ts
 | Seguridad XSS / CSP y auditoría | `PASS` | [evidence/audit_fixes_20261203/RESULT.md](evidence/audit_fixes_20261203/RESULT.md) · `evidence/security/xss/` · `scripts/security_evidence.sh`. |
 | Flujo de cobro CoDi sintético (`PEY_MODE=fixture`) | `PASS` | `scripts/demo_payment_fixture.ts` + capturas en `evidence/phase2_ui/` y `evidence/phase4_ui/`. |
 | Demo interactiva estática en GitHub Pages (`github.io`) | `PASS` | Publicada en [`https://dannybaanks.github.io/ISyMarket/`](https://dannybaanks.github.io/ISyMarket/) vía `.github/workflows/pages.yml`; verificada en Chromium sobre las 5 rutas y flujo completo carrito → QR CoDi → `Pagado` (fixture en navegador). |
-| Liquidación financiera productiva con Pey / Banxico | `NOT_DEMONSTRATED` | No se ha ejecutado un cobro real con dinero productivo; todas las confirmaciones de demo corresponden a `PEY_MODE=fixture`. |
+| Cobro CoDi real con Pey (Integradora, cuenta demo) | `DEMONSTRATED` (2026-12-07) | $0.01 MXN cobrados por QR CoDi, aprobados en BBVA y confirmados por **webhook firmado** + transacción `01M99BBWD1J9Y5YAPVRQ113VWP`; recibo con SHA-256 en [`evidence/golive_20261207/`](evidence/golive_20261207/). Cobrar para comercios de terceros sigue pendiente de acceso productivo y autorización §5.4. |
 
 **Documentación técnica completa:**
 [AGENTS.md](AGENTS.md) · [Guía del editor](GUIA.md) · [Arquitectura](docs/ARCHITECTURE.md) · [Modelo de amenazas](docs/THREAT_MODEL.md) · [API](docs/API.md) · [MCP](docs/MCP.md) · [Pagos](docs/PAYMENTS.md) · [Escrow simulado](docs/ESCROW.md) · [Aceptación](docs/ACCEPTANCE.md) · [Hackatón](docs/HACKATHON.md) · [Roadmap](docs/ROADMAP.md) · [Investigación](docs/RESEARCH.md) · [ADR](docs/adr/) · [Bitácora](docs/LOG.md)

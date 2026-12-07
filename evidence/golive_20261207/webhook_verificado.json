@@ -1,0 +1,14 @@
+{
+  "verificado": "firma Standard Webhooks (whsec_) + dedupe",
+  "webhooks": [
+    {
+      "webhook_id": "msg_c606ac298291a8719ecf55f810120e26249c9bd068db9386615f2808b3d8032a",
+      "type": "codi.qr.payment_received",
+      "body_sha256": "0376164307d2889ef778ff976b7a9d48c4eabbddb6b181f9abbecca48204f4a5",
+      "status": "PROCESSED",
+      "detail": "order CONFIRMED",
+      "received_at": "2026-12-07T22:53:09.042Z",
+      "updated_at": "2026-12-07T22:53:09.418Z"
+    }
+  ]
+}

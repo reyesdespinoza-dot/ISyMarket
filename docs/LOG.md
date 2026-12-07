@@ -257,3 +257,24 @@ Chromium encontró además que CSP bloqueaba el puente inline y la barra tapaba 
 puente externo propio y controles en franja reservada. Cache de builds incluye versión
 explícita del compilador. Suite: 173 pass, 0 fail; TypeScript limpio. Guía: GUIA.md.
 Evidencia y límites: evidence/audit_fixes_20261203/RESULT.md; no pagos ni publicaciones reales.
+
+## 2026-12-07 · Primer cobro CoDi real vía Pey (live, $0.01)
+
+Flujo completo contra `api.pey.mx` con la cuenta demo de la Integradora (ruta
+`OWN_ACCOUNT`): tienda publicada por acto humano, pedido público de $0.01, QR CoDi
+real (`POST /codi/qr`), pago aprobado en BBVA y confirmación por el camino de
+producción — webhook `codi.qr.payment_received` con firma Standard Webhooks
+verificada con el `whsec_` del portal (`PROCESSED · order CONFIRMED`), liquidación
+verificada consultando la transacción (`01M99BBWD1J9Y5YAPVRQ113VWP`, CODI, 1 centavo).
+Pedido `PAID`, recibo con SHA-256, cadena de auditoría ok (19 eventos) y conciliación
+en cero (`ar_mismatch_cents: 0`).
+
+También quedó registrado el lado honesto del flujo: el 2026-12-05 pey rechazó los
+cobros con la clave sin CoDi habilitado (los intentos quedaron `FAILED` y el pedido
+`OPEN`); el primer QR real venció sin pagar y quedó `EXPIRED`; el segundo se emitió
+sobre el mismo pedido (T25 en vivo) y fue el pagado. El vigilante de sondeo (10 s) solo
+presenció la confirmación que el webhook ya había hecho. Evidencia completa:
+`evidence/golive_20261207/` (README y HACKATHON actualizados con el matiz: cobrar
+para comercios de terceros sigue pendiente de acceso productivo y autorización §5.4).
+El webhook público corrió por el túnel HTTPS del operador; la clave y el secreto
+vivieron solo en variables de entorno fuera del repo.
