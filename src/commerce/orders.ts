@@ -75,6 +75,8 @@ function publicView(db: DB, o: Record<string, any>) {
     delivery: typeof o.delivery === "string" && o.delivery ? JSON.parse(o.delivery) : {},
     total_cents: o.total_cents,
     concept: o.concept,
+    customer_id: o.customer_id ?? null,
+    due_at: o.due_at ?? null,
     status: o.status,
     created_at: o.created_at,
     payment: pay ? { ...pay, live: pay.live === 1, settlement: tx } : null,
@@ -299,13 +301,26 @@ export function createPosOrder(db: DB, p: Principal, siteId: string, body: Recor
       ? reserveOrderInventoryInTx(db, s.id, id, items as Array<{ sku: string; qty: number }>, p.userId)
       : [];
     const concept = (cleanNote(body.concept) || (JSON.parse(s.spec) as { name: string }).name).slice(0, 30);
+    // Fiado (compose FASE 1): una anotación en la libreta es un pedido POS con clienta (y fecha
+    // prometida opcional). La fecha es palabra, no estado de dinero: nunca vence en cobro.
+    const customerId = body.customer_id == null ? null : String(body.customer_id);
+    let dueAt: string | null = null;
+    if (body.due_at != null && String(body.due_at) !== "") {
+      const d = new Date(String(body.due_at));
+      if (Number.isNaN(d.getTime())) throw invalid("due_at debe ser una fecha ISO");
+      dueAt = d.toISOString();
+    }
+    if (customerId) {
+      const known = db.query("SELECT 1 FROM customer_accounts WHERE id = ? AND site_id = ?").get(customerId, s.id);
+      if (!known) throw invalid("esa clienta no es de esta tienda");
+    }
     db.query(
-      `INSERT INTO orders (id, site_id, site_version_id, channel, currency, items, subtotal_cents, discount_cents, tax_cents, total_cents, concept, note, access_hash, status, created_by, created_at, updated_at)
-       VALUES (?,?,?,'POS','MXN',?,?,0,0,?,?,?,?,'OPEN',?,?,?)`,
-    ).run(id, s.id, s.published_version_id ?? null, JSON.stringify(items), total, total, concept, cleanNote(body.note), sha256Hex("isymarket-order:" + token), p.userId, now, now);
+      `INSERT INTO orders (id, site_id, site_version_id, channel, currency, items, subtotal_cents, discount_cents, tax_cents, total_cents, concept, note, access_hash, status, created_by, customer_id, due_at, created_at, updated_at)
+       VALUES (?,?,?,'POS','MXN',?,?,0,0,?,?,?,?,'OPEN',?,?,?,?,?)`,
+    ).run(id, s.id, s.published_version_id ?? null, JSON.stringify(items), total, total, concept, cleanNote(body.note), sha256Hex("isymarket-order:" + token), p.userId, customerId, dueAt, now, now);
     recordOrderBookedInTx(db, s.id, s.provider_id, id, total, 0, p.userId);
     if (costInfo.length) recordOrderCogsInTx(db, s.id, s.provider_id, id, costInfo, p.userId);
-    appendEvent(db, { actor: p.userId, type: "order.created", entity: "order", entityId: id, data: { site_id: s.id, site_version_id: s.published_version_id ?? null, channel: "POS", total_cents: total } });
+    appendEvent(db, { actor: p.userId, type: "order.created", entity: "order", entityId: id, data: { site_id: s.id, site_version_id: s.published_version_id ?? null, channel: "POS", total_cents: total, customer_id: customerId, due_at: dueAt } });
     return { order: publicView(db, loadOrder(db, id)), order_token: token };
   }).immediate();
 }
@@ -319,7 +334,7 @@ export function getOrder(db: DB, id: string, who: { token?: string | null; princ
 export function listSiteOrders(db: DB, p: Principal, siteId: string) {
   const s = db.query("SELECT provider_id FROM sites WHERE id = ?").get(siteId) as { provider_id: string } | null;
   if (!s || !actsForProvider(db, p, s.provider_id)) throw notFound("site not found");
-  return db.query("SELECT id, channel, total_cents, concept, status, created_at FROM orders WHERE site_id = ? ORDER BY created_at DESC LIMIT 200").all(siteId);
+  return db.query("SELECT id, channel, total_cents, concept, status, customer_id, due_at, created_at FROM orders WHERE site_id = ? ORDER BY created_at DESC LIMIT 200").all(siteId);
 }
 
 function merchantRoute(db: DB, cfg: PaymentsConfig, siteId: string): { route: "OWN_ACCOUNT" | "PLATFORM_5_4"; bankAccountId?: string } {

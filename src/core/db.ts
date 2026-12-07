@@ -456,6 +456,20 @@ CREATE TABLE IF NOT EXISTS site_document_revisions (
   created_at TEXT NOT NULL,
   PRIMARY KEY (site_id, rev)
 );
+-- ---- Mi clientela: the merchant's own address book for the libreta del fiado (clientela compose FASE 1).
+-- A customer exists inside ONE store; the merchant owns the relationship and the data. This is not a
+-- platform account, not a wallet and not credit: balances are derived from that store's orders only.
+CREATE TABLE IF NOT EXISTS customer_accounts (
+  id           TEXT PRIMARY KEY,
+  site_id      TEXT NOT NULL REFERENCES sites(id),
+  display_name TEXT NOT NULL CHECK (length(display_name) BETWEEN 1 AND 80),
+  contact      TEXT NOT NULL DEFAULT '',
+  note         TEXT NOT NULL DEFAULT '',
+  created_by   TEXT NOT NULL REFERENCES users(id),
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS customer_accounts_site ON customer_accounts(site_id, created_at);
 CREATE TABLE IF NOT EXISTS orders (
   id              TEXT PRIMARY KEY,
   site_id         TEXT NOT NULL REFERENCES sites(id),
@@ -474,6 +488,8 @@ CREATE TABLE IF NOT EXISTS orders (
   access_hash     TEXT NOT NULL,                        -- sha256 of the buyer's order token; the token is never stored
   status          TEXT NOT NULL CHECK (status IN ('OPEN','PAID','CANCELLED')),
   created_by      TEXT REFERENCES users(id),            -- the cashier for POS; NULL for anonymous online orders
+  customer_id     TEXT REFERENCES customer_accounts(id),-- whose tab this posts to (NULL = anonymous / cash sale)
+  due_at          TEXT,                                 -- optional promise date; a word, never money state
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL
 );
@@ -721,6 +737,11 @@ function migrate(db: DB) {
     if (!orderCols.includes("tax_cents")) db.exec("ALTER TABLE orders ADD COLUMN tax_cents INTEGER NOT NULL DEFAULT 0");
     if (!orderCols.includes("shipping_cents")) db.exec("ALTER TABLE orders ADD COLUMN shipping_cents INTEGER NOT NULL DEFAULT 0");
     if (!orderCols.includes("delivery")) db.exec("ALTER TABLE orders ADD COLUMN delivery TEXT NOT NULL DEFAULT '{}'");
+    // Mi clientela (compose FASE 1): tab orders carry the customer and the promise date. No FK clause here:
+    // on pre-clientela databases customer_accounts does not exist yet when migrate() runs; ownership is
+    // enforced in src/commerce/clientela.ts on every read and write.
+    if (!orderCols.includes("customer_id")) db.exec("ALTER TABLE orders ADD COLUMN customer_id TEXT");
+    if (!orderCols.includes("due_at")) db.exec("ALTER TABLE orders ADD COLUMN due_at TEXT");
   }
   const prodCols = (db.query("SELECT name FROM pragma_table_info('site_products')").all() as Array<{ name: string }>).map((c) => c.name);
   if (prodCols.length) {
