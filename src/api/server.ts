@@ -27,7 +27,7 @@ import { cancelOrder, createOnlineOrder, createPosOrder, getOrder, listSiteOrder
 import { createCustomer, getCustomer, listCustomers } from "../commerce/clientela";
 import { adjustInventory, commitCsvImport, getMerchantOffer, listMerchantOffers, previewCsvImport, upsertGlobalProduct, upsertMerchantOffer } from "../commerce/catalog_engine";
 import { accountingSummary, exportLedgerCsv, listLedgerEntries, reconcileSiteLedger, recordExpense, recordRefund, reverseEntry } from "../commerce/accounting";
-import { approveAsset, assignAssetToOffer, getAsset, listAssets, registerAsset, revokeAsset, searchAssetCandidates } from "../commerce/assets";
+import { approveAsset, assignAssetToOffer, getAsset, listAssets, MAX_IMAGE_BYTES, registerAsset, revokeAsset, searchAssetCandidates } from "../commerce/assets";
 import { getPayment, getProviderPayoutAccount, handlePeyWebhook, listContractPayments, PAYMENTS_OFF, paymentReceipt, refreshPayment, refreshProviderPayoutAccount, requestPayment, upsertProviderPayoutAccount, type PaymentsConfig } from "../payments/payments";
 import { buildDeploymentCapabilities } from "../core/capabilities";
 import { ComponentRegistry } from "../framework/components";
@@ -401,6 +401,53 @@ export function buildWebCsp(frameAncestors?: string[]): string {
 const json = (status: number, data: unknown) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 
+const MAX_WEBHOOK_BODY_BYTES = 64 * 1024;
+const MAX_JSON_BODY_BYTES = 512 * 1024;
+const MAX_MEDIA_MULTIPART_BODY_BYTES = MAX_IMAGE_BYTES + 64 * 1024;
+export const MAX_REQUEST_BODY_BYTES = 8 * 1024 * 1024;
+
+const bodyTooLarge = () => new MarketError(413, "BODY_TOO_LARGE", "body too large");
+const isBodyTooLarge = (e: unknown): e is MarketError => e instanceof MarketError && e.code === "BODY_TOO_LARGE";
+
+/** Read at most maxBytes from the request, cancelling an undeclared/chunked body as soon as it crosses the cap. */
+async function readBodyBytes(req: Request, maxBytes: number): Promise<Uint8Array> {
+  const declared = req.headers.get("content-length");
+  if (declared !== null && (!/^\d+$/.test(declared) || BigInt(declared) > BigInt(maxBytes))) throw bodyTooLarge();
+  if (!req.body) return new Uint8Array();
+
+  const reader = req.body.getReader();
+  let buffer = new Uint8Array();
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength === 0) continue;
+      if (value.byteLength > maxBytes - size) {
+        try {
+          await reader.cancel();
+        } catch {}
+        throw bodyTooLarge();
+      }
+      const nextSize = size + value.byteLength;
+      if (nextSize > buffer.byteLength) {
+        const capacity = Math.min(maxBytes, Math.max(nextSize, Math.max(16 * 1024, buffer.byteLength * 2)));
+        const grown = new Uint8Array(capacity);
+        grown.set(buffer.subarray(0, size));
+        buffer = grown;
+      }
+      buffer.set(value, size);
+      size += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  return size === buffer.byteLength ? buffer : buffer.slice(0, size);
+}
+
+const readBodyText = async (req: Request, maxBytes: number) => new TextDecoder().decode(await readBodyBytes(req, maxBytes));
+
 export function createApp(db: DB, opts: AppOptions) {
   const webCsp = buildWebCsp(opts.frameAncestors);
   const pay = opts.payments ?? PAYMENTS_OFF;
@@ -472,8 +519,13 @@ export function createApp(db: DB, opts: AppOptions) {
     try {
       if (req.method === "POST" && url.pathname === "/v1/webhooks/pey") {
         if ((retry = limiter.hit("webhook", ip))) return tooMany(retry);
-        const raw = await req.text();
-        if (raw.length > 64 * 1024) return json(413, { error: "too large" });
+        let raw: string;
+        try {
+          raw = await readBodyText(req, MAX_WEBHOOK_BODY_BYTES);
+        } catch (e) {
+          if (isBodyTooLarge(e)) return json(413, { error: "too large" });
+          throw e;
+        }
         const res = await handlePeyWebhook(db, pay, raw, req.headers);
         return json(res.status, res.body);
       }
@@ -495,24 +547,25 @@ export function createApp(db: DB, opts: AppOptions) {
           throw e;
         }
         if ((retry = limiter.hit("sensitive", p.userId))) return tooMany(retry);
-        const ct = (req.headers.get("content-type") ?? "").toLowerCase();
+        const contentType = req.headers.get("content-type") ?? "";
+        const ct = contentType.toLowerCase();
         let bytes: Uint8Array;
         let filename = "foto.jpg";
         let declaredMime: string | undefined;
         let role: string | undefined;
         if (ct.includes("multipart/form-data")) {
-          const form = await req.formData();
+          const multipartBody = await readBodyBytes(req, MAX_MEDIA_MULTIPART_BODY_BYTES);
+          const form = await new Response(multipartBody, { headers: { "content-type": contentType } }).formData();
           const f = form.get("file");
           if (!(f instanceof File)) throw invalid("multipart form must include a 'file' field");
-          if (f.size > 5 * 1024 * 1024) throw invalid("image exceeds 5 MB limit");
+          if (f.size > MAX_IMAGE_BYTES) throw invalid("image exceeds 5 MB limit");
           bytes = new Uint8Array(await f.arrayBuffer());
           filename = f.name || filename;
           declaredMime = f.type || undefined;
           const rf = form.get("role");
           if (typeof rf === "string" && rf) role = rf;
         } else {
-          const raw = await req.text();
-          if (raw.length > 8 * 1024 * 1024) throw invalid("body too large");
+          const raw = await readBodyText(req, MAX_REQUEST_BODY_BYTES);
           let parsed: Record<string, unknown>;
           try {
             parsed = asObject(JSON.parse(raw));
@@ -590,16 +643,6 @@ export function createApp(db: DB, opts: AppOptions) {
         }
         const wantsAuth = rt.auth || req.headers.has("authorization");
         if (wantsAuth && (retry = limiter.blocked("authFail", ip))) return tooMany(retry);
-        let body: Record<string, unknown> = {};
-        if (req.method === "POST") {
-          const text = await req.text();
-          if (text.length > 512 * 1024) throw invalid("body too large");
-          try {
-            body = asObject(text ? JSON.parse(text) : {});
-          } catch (e) {
-            throw e instanceof MarketError ? e : invalid("body is not valid JSON");
-          }
-        }
         let cached: Principal | null = null;
         const principal = () => {
           if (cached) return cached;
@@ -613,6 +656,15 @@ export function createApp(db: DB, opts: AppOptions) {
         if (rt.auth) principal();
         if (req.method === "POST" && SENSITIVE.test(url.pathname) && (retry = limiter.hit("sensitive", principal().userId))) return tooMany(retry);
         if (req.method === "POST" && SHOP.test(url.pathname) && (retry = limiter.hit("shop", ip))) return tooMany(retry);
+        let body: Record<string, unknown> = {};
+        if (req.method === "POST") {
+          const text = await readBodyText(req, MAX_JSON_BODY_BYTES);
+          try {
+            body = asObject(text ? JSON.parse(text) : {});
+          } catch (e) {
+            throw e instanceof MarketError ? e : invalid("body is not valid JSON");
+          }
+        }
         const ctx = { db, pay, opts, req, url, params: m.slice(1), body, principal };
 
         const key = req.headers.get("idempotency-key");
@@ -716,8 +768,13 @@ async function handleMcp(
   if ((retry = limiter.hit("mcp", p.userId))) return tooMany(retry);
   if (req.method === "GET" || req.method === "DELETE") return err(405, "METHOD_NOT_ALLOWED", "stateless server: POST only", { allow: "POST" });
   if (req.method !== "POST") return err(405, "METHOD_NOT_ALLOWED", "POST only", { allow: "POST" });
-  const text = await req.text();
-  if (text.length > 512 * 1024) return err(413, "TOO_LARGE", "body too large");
+  let text: string;
+  try {
+    text = await readBodyText(req, MAX_JSON_BODY_BYTES);
+  } catch (e) {
+    if (isBodyTooLarge(e)) return err(413, "TOO_LARGE", "body too large");
+    throw e;
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);

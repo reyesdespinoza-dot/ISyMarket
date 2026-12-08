@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { openDb } from "../core/db";
-import { createApp, parseFrameAncestors } from "./server";
+import { createApp, MAX_REQUEST_BODY_BYTES, parseFrameAncestors } from "./server";
 import { reapOrphanRuns } from "../worker/runs";
 import { sandboxAvailable } from "../worker/sandbox";
 import { builderHealthy, builderSocket } from "../commerce/build";
@@ -56,5 +56,5 @@ const corsOrigins = (process.env.ISYMARKET_CORS_ORIGINS ?? "").split(",").map((s
 const isAiStudioPreview = /^ais-(dev|pre)-/.test(process.env.K_SERVICE ?? "");
 const frameAncestors = parseFrameAncestors(process.env.ISYMARKET_FRAME_ANCESTORS, { allowAiStudioPreview: isAiStudioPreview });
 const converseAdapter = createConverseAdapter(process.env);
-const server = Bun.serve({ port, hostname, fetch: createApp(db, { devSignup, payments, hosting, siteModel, converseAdapter, frameAncestors, workbench, webDir: join(import.meta.dir, "../web"), publicUrl: process.env.ISYMARKET_PUBLIC_URL ?? null, corsOrigins }) });
+const server = Bun.serve({ port, hostname, maxRequestBodySize: MAX_REQUEST_BODY_BYTES, fetch: createApp(db, { devSignup, payments, hosting, siteModel, converseAdapter, frameAncestors, workbench, webDir: join(import.meta.dir, "../web"), publicUrl: process.env.ISYMARKET_PUBLIC_URL ?? null, corsOrigins }) });
 console.log(`isymarket listening on http://${server.hostname}:${server.port} db=${dbPath} dev_signup=${devSignup} payments=${mode} owner=${payments.accountOwnerHandle ?? "-"} sandbox=${sandbox} builder=${builder} hosting=${hosting.name} cors=${corsOrigins.length ? corsOrigins.join(",") : "off"} assistant=${siteModel ? siteModel.name : "off"} ai_editor=${converseAdapter ? converseAdapter.model : "local-parser"} agents=${workbench.backends.map((b) => b.id + (b.operatorOnly ? "(operator)" : "")).join(",") || "off"}`);
