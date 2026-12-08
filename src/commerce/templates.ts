@@ -434,7 +434,10 @@ export function renderTemplatePreviewHtml(
   const products = override?.products ?? demo?.products ?? PREVIEW_FIXTURE_PRODUCTS;
   const orderPath = override?.orderPath ?? "/tienda/demo";
   const hydrated = hydrateTemplateForSpec(tpl.document, spec);
-  const html = compileDocumentToHtml(hydrated, spec, products, orderPath, { animations: spec.animations });
+  const html = compileDocumentToHtml(hydrated, spec, products, orderPath, {
+    animations: spec.animations,
+    allowTrustedDemoImages: !override && Boolean(demo),
+  });
   return { html, sha256: sha256Hex(html), template: tpl };
 }
 
