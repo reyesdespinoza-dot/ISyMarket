@@ -434,7 +434,10 @@ export function renderTemplatePreviewHtml(
   const products = override?.products ?? demo?.products ?? PREVIEW_FIXTURE_PRODUCTS;
   const orderPath = override?.orderPath ?? "/tienda/demo";
   const hydrated = hydrateTemplateForSpec(tpl.document, spec);
-  const html = compileDocumentToHtml(hydrated, spec, products, orderPath, { animations: spec.animations });
+  const html = compileDocumentToHtml(hydrated, spec, products, orderPath, {
+    animations: spec.animations,
+    allowTrustedDemoImages: !override && Boolean(demo),
+  });
   return { html, sha256: sha256Hex(html), template: tpl };
 }
 
@@ -655,6 +658,7 @@ export function previewTemplateForSite(
 ) {
   let override: { spec: SiteSpec; products: ProductRow[]; orderPath: string } | undefined;
   if (siteId && p) {
+    requireScope(p, "site:read");
     const s = db.query("SELECT * FROM sites WHERE id = ?").get(siteId) as Record<string, any> | null;
     if (!s || !actsForProvider(db, p, s.provider_id)) throw notFound("site not found");
     const spec = JSON.parse(s.spec) as SiteSpec;

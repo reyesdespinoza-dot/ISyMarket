@@ -189,6 +189,7 @@ export function heartbeat(db: DB, p: Principal, contractId: string) {
       `INSERT INTO work_live (contract_id, last_heartbeat_at, percent, updated_at) VALUES (?,?,NULL,?)
        ON CONFLICT(contract_id) DO UPDATE SET last_heartbeat_at = excluded.last_heartbeat_at, updated_at = excluded.updated_at`,
     ).run(contractId, now, now);
+    appendEvent(db, { actor: p.userId, type: "work.heartbeat", entity: "contract", entityId: contractId, data: { via_agent: !!p.agentProviderId } });
     return { contract_id: contractId, accepted: true, at: now, changes_contract: false };
   }).immediate();
 }

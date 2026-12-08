@@ -5,6 +5,7 @@ import { canonical, conflict, forbidden, invalid, newId, notFound, nowIso, sha25
 import { actsForProvider } from "../market/catalog";
 import { commitDocumentInTx, scrubAssetUrlFromDocument, type DocumentIR } from "./document";
 import { validateGtin } from "./catalog_engine";
+import { safeImageUrl } from "./sitegen";
 
 /*
  Semantic ImageResolver, RightsGate & AssetRegistry (M2).
@@ -425,6 +426,7 @@ export function validateImageBinary(bytes: Uint8Array, declaredMime?: string): {
 // ---- 4. AssetRegistry (DB-backed, tenant-scoped, revocation-safe)
 
 function loadOwnedSite(db: DB, p: Principal, siteId: string) {
+  requireScope(p, "site:read");
   const s = db.query("SELECT id, provider_id, slug FROM sites WHERE id = ?").get(siteId) as
     | { id: string; provider_id: string; slug: string }
     | null;
@@ -675,7 +677,7 @@ export function revokeAsset(db: DB, p: Principal, siteId: string, assetId: strin
 /**
  * Called by publishSite / rollbackSite before activating a version.
  * Ensures a rollback or publish NEVER activates a version referencing a revoked/expired/blocked asset URL
- * across products, DocumentIR nodes (hero/image/logo), or site spec logo_url.
+ * across products, DocumentIR nodes (hero/image/logo), or site spec logo_url, and revalidates old snapshot URLs.
  */
 export function assertVersionAssetsAllowed(db: DB, siteId: string, productsJson: string, extraUrls: string[] = []) {
   let prods: Array<{ sku?: string; image_url?: string }> = [];
@@ -692,6 +694,7 @@ export function assertVersionAssetsAllowed(db: DB, siteId: string, productsJson:
   for (const u of extraUrls) {
     if (typeof u === "string" && u.length > 0) urlSet.add(u);
   }
+  for (const u of urlSet) safeImageUrl(u, "version image_url");
   if (!urlSet.size) return;
   const blocked = db
     .query("SELECT id, source_url, rights_decision, revoked_at, expires_at FROM licensed_assets WHERE site_id = ? AND source_url != ''")
