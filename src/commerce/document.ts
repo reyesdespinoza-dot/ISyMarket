@@ -1201,6 +1201,10 @@ export function compileDocumentToHtml(
   orderPath: string,
   opts: { editorNonce?: string; animations?: "subtle" | "none" } = {},
 ): string {
+  if (spec.logo_url) safeImageUrl(spec.logo_url, "logo_url");
+  for (const [i, url] of extractDocumentAssetUrls(doc).entries()) safeImageUrl(url, `document.images[${i}]`);
+  for (const [i, product] of products.entries()) safeImageUrl(product.image_url, `products[${i}].image_url`);
+
   const tokenCss = Object.entries(doc.tokens)
     .map(([k, v]) => `--${k}:${v};`)
     .join("");
