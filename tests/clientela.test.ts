@@ -353,3 +353,52 @@ test("un fiado con abonos asentados no se cancela a lo tonto", async () => {
   const detail = await s.merchant.call("GET", `/v1/sites/${s.siteId}/customers/${chonita}`);
   expect(detail.json.outstanding_cents).toBe(16000); // la libreta quedó intacta
 });
+
+test("dos abonos en el mismo milisegundo: publicView, refreshOrder y listSiteOrders desempatan por rowid", async () => {
+  const env = setup();
+  const s = await store(env);
+  const chonita = await customer(env, s);
+  const o = await fiado(s.merchant, s.siteId, chonita, 21000);
+
+  const p1 = await s.merchant.call("POST", `/v1/orders/${o.id}/pay`, { method: "QR", amount_cents: 5000 });
+  expect(p1.status).toBe(201);
+  const p1Id = p1.json.payment.id as string;
+  await postHook(env, env.pey.payQr(qrOf(env, p1Id), SECRET));
+
+  const p2 = await s.merchant.call("POST", `/v1/orders/${o.id}/pay`, { method: "QR" });
+  expect(p2.status).toBe(201);
+  const rows = env.h.db
+    .query("SELECT id FROM order_payments WHERE order_id = ? ORDER BY rowid ASC")
+    .all(o.id) as Array<{ id: string }>;
+  expect(rows.length).toBe(2);
+  const p2Id = rows[1]!.id;
+  expect(p2Id).not.toBe(p1Id);
+
+  // Empate determinista en el mismo milisegundo (sin , rowid DESC SQLite devuelve la primera fila insertada)
+  const sameMs = "2026-12-08T12:00:00.000Z";
+  env.h.db.query("UPDATE order_payments SET created_at = ? WHERE order_id = ?").run(sameMs, o.id);
+
+  // 1. publicView debe devolver el segundo intento (16000, REQUESTED), nunca el primero (5000, CONFIRMED)
+  const ord = await s.merchant.call("GET", `/v1/orders/${o.id}`);
+  expect(ord.json.payment.id).toBe(p2Id);
+  expect(ord.json.payment.amount_cents).toBe(16000);
+  expect(ord.json.payment.status).toBe("REQUESTED");
+
+  // 2. refreshOrder con webhook perdido sobre p2 debe consultar p2 y liquidar el pedido
+  env.pey.payQr(qrOf(env, p2Id), SECRET); // pagado en pey, sin entregar webhook
+  const refreshed = await s.merchant.call("POST", `/v1/orders/${o.id}/refresh`);
+  expect(refreshed.status).toBe(201);
+  expect(refreshed.json.status).toBe("PAID");
+  expect(refreshed.json.paid_cents).toBe(21000);
+  expect(refreshed.json.balance_cents).toBe(0);
+  expect(refreshed.json.payment.id).toBe(p2Id);
+  expect(refreshed.json.payment.status).toBe("CONFIRMED");
+
+  // 3. listSiteOrders también desempata pedidos del mismo milisegundo (más reciente primero)
+  const o2 = await fiado(s.merchant, s.siteId, chonita, 3000, { concept: "Segundo pedido" });
+  env.h.db.query("UPDATE orders SET created_at = ? WHERE id IN (?, ?)").run(sameMs, o.id, o2.id);
+  const listed = await s.merchant.call("GET", `/v1/sites/${s.siteId}/orders`);
+  expect(listed.status).toBe(200);
+  expect(listed.json[0].id).toBe(o2.id);
+  expect(listed.json[1].id).toBe(o.id);
+});
