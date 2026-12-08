@@ -775,6 +775,7 @@ export function applyOps(doc: DocumentIR, ops: unknown[]): { next: DocumentIR; d
 // ---- DB Persistence, Optimistic Concurrency & Undo/Redo
 
 function loadSiteOwnerChecked(db: DB, p: Principal, siteId: string) {
+  requireScope(p, "site:read");
   const s = db.query("SELECT * FROM sites WHERE id = ?").get(siteId) as Record<string, any> | null;
   if (!s || !actsForProvider(db, p, s.provider_id)) throw notFound("site not found");
   return s;

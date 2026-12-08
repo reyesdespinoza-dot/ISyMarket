@@ -329,11 +329,14 @@ export function createPosOrder(db: DB, p: Principal, siteId: string, body: Recor
 
 export function getOrder(db: DB, id: string, who: { token?: string | null; principal?: Principal | null }) {
   const o = loadOrder(db, id);
-  if (!canSee(db, o, who)) throw notFound("order not found");
+  const role = canSee(db, o, who);
+  if (!role) throw notFound("order not found");
+  if (role === "MERCHANT") requireScope(who.principal!, "site:read");
   return publicView(db, o);
 }
 
 export function listSiteOrders(db: DB, p: Principal, siteId: string) {
+  requireScope(p, "site:read");
   const s = db.query("SELECT provider_id FROM sites WHERE id = ?").get(siteId) as { provider_id: string } | null;
   if (!s || !actsForProvider(db, p, s.provider_id)) throw notFound("site not found");
   return db.query("SELECT id, channel, total_cents, concept, status, customer_id, due_at, created_at FROM orders WHERE site_id = ? ORDER BY created_at DESC LIMIT 200").all(siteId);
@@ -600,6 +603,7 @@ export async function refreshOrder(db: DB, cfg: PaymentsConfig, orderId: string,
 
 /** Merchant cancels an unpaid order. A confirmed payment can never be cancelled here. */
 export function cancelOrder(db: DB, p: Principal, orderId: string) {
+  requireScope(p, "site:write");
   return db.transaction(() => {
     const o = loadOrder(db, orderId);
     if (canSee(db, o, { principal: p }) !== "MERCHANT") throw notFound("order not found");

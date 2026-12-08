@@ -13,6 +13,7 @@ export const SCOPES = [
   "payment:write",
   "provider:write",
   "token:write",
+  "site:read",
   "site:write",
   "site:publish",
 ] as const;
@@ -111,7 +112,10 @@ export function refreshPrincipal(db: DB, p: Principal): Principal {
 }
 
 export function requireScope(p: Principal, s: Scope) {
-  if (!p.scopes.has(s)) throw forbidden(`token lacks scope ${s}`);
+  // Site editors must be able to read back the drafts they modify. Keep that compatibility while
+  // allowing read-only site tokens to be minted without granting write authority.
+  const hasScope = p.scopes.has(s) || (s === "site:read" && p.scopes.has("site:write"));
+  if (!hasScope) throw forbidden(`token lacks scope ${s}`);
   // Defence in depth: even if a row was tampered with, non-human tokens never exercise human-only scopes.
   if ((p.agentProviderId || p.kind !== "human") && HUMAN_ONLY.has(s)) throw forbidden(`scope ${s} requires a human (non-agent) token`);
   if (p.kind === "delegate" && !DELEGATE_SCOPES.has(s)) throw forbidden(`scope ${s} is not available to delegate tokens`);
