@@ -30,13 +30,16 @@ describe("phase 3 work functions", () => {
     expect((await x.call("POST", `/v1/deliveries/${dlv}/acceptance-request`, {})).status).toBe(404);
   });
 
-  test("heartbeat is throttled, progress is evented, neither changes the contract", async () => {
+  test("heartbeat is throttled, accepted heartbeats and progress are evented, neither changes the contract", async () => {
     const h = harness();
     const s = await activeContract(h);
     const agent = await agentFor(h, s.seller, s.providerId);
     const before = (await s.buyer.call("GET", `/v1/contracts/${s.contractId}`)).json;
     expect((await agent.call("POST", `/v1/contracts/${s.contractId}/heartbeat`)).json.accepted).toBe(true);
+    const heartbeatEvents = () => (h.db.query("SELECT COUNT(*) AS n FROM events WHERE entity = 'contract' AND entity_id = ? AND type = 'work.heartbeat'").get(s.contractId) as { n: number }).n;
+    expect(heartbeatEvents()).toBe(1);
     expect((await agent.call("POST", `/v1/contracts/${s.contractId}/heartbeat`)).json.accepted).toBe(false);
+    expect(heartbeatEvents()).toBe(1);
     expect((await agent.call("POST", `/v1/contracts/${s.contractId}/progress`, { percent: 40, message: "mezcla" })).status).toBe(201);
     expect((await agent.call("POST", `/v1/contracts/${s.contractId}/progress`, { percent: 140 })).status).toBe(400);
     expect((await s.buyer.call("POST", `/v1/contracts/${s.contractId}/progress`, { percent: 10 })).status).toBe(403);
