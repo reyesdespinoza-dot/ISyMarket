@@ -66,7 +66,7 @@ function publicView(db: DB, o: Record<string, any>) {
   const ver = o.site_version_id ? (db.query("SELECT n, spec FROM site_versions WHERE id = ?").get(o.site_version_id) as { n: number; spec: string } | null) : null;
   const storeName = (JSON.parse(ver?.spec ?? site.spec) as { name: string }).name;
   const pay = db
-    .query("SELECT id, method, status, amount_cents, qr_string, qr_image, link_url, expires_at, live, payout_route FROM order_payments WHERE order_id = ? ORDER BY created_at DESC LIMIT 1")
+    .query("SELECT id, method, status, amount_cents, qr_string, qr_image, link_url, expires_at, live, payout_route FROM order_payments WHERE order_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1")
     .get(o.id) as Record<string, any> | null;
   const tx = pay ? (db.query("SELECT transaction_id, payment_method, amount_cents, date_paid FROM order_transactions WHERE order_payment_id = ? AND role = 'SETTLEMENT'").get(pay.id) as Record<string, any> | null) : null;
   return {
@@ -368,7 +368,7 @@ export function listSiteOrders(db: DB, p: Principal, siteId: string) {
   requireScope(p, "site:read");
   const s = db.query("SELECT provider_id FROM sites WHERE id = ?").get(siteId) as { provider_id: string } | null;
   if (!s || !actsForProvider(db, p, s.provider_id)) throw notFound("site not found");
-  return db.query("SELECT id, channel, total_cents, concept, status, customer_id, due_at, created_at FROM orders WHERE site_id = ? ORDER BY created_at DESC LIMIT 200").all(siteId);
+  return db.query("SELECT id, channel, total_cents, concept, status, customer_id, due_at, created_at FROM orders WHERE site_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 200").all(siteId);
 }
 
 function merchantRoute(db: DB, cfg: PaymentsConfig, siteId: string): { route: "OWN_ACCOUNT" | "PLATFORM_5_4"; bankAccountId?: string } {
@@ -774,7 +774,7 @@ export async function handleCommerceEvent(
 export async function refreshOrder(db: DB, cfg: PaymentsConfig, orderId: string, who: { token?: string | null; principal?: Principal | null }) {
   const client = requireClient(cfg);
   getOrder(db, orderId, who); // authorisation
-  const pay = db.query("SELECT * FROM order_payments WHERE order_id = ? ORDER BY created_at DESC LIMIT 1").get(orderId) as Record<string, any> | null;
+  const pay = db.query("SELECT * FROM order_payments WHERE order_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(orderId) as Record<string, any> | null;
   if (pay) {
     if (pay.method === "PN" && pay.pey_transaction_id) await verifyOrderTx(db, client, pay.id, pay.pey_transaction_id);
     if (pay.method === "QR" && pay.pey_qr_id) for (const t of await client.listQrTransactions(pay.pey_qr_id)) if (t.status === "PAID") await verifyOrderTx(db, client, pay.id, t.id);
