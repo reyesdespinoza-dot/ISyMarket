@@ -23,8 +23,9 @@ import { recordOrderBookedInTx, recordOrderCogsInTx, recordOrderPaymentInTx, rev
  GET /transaction answering PAID with the exact amount, bound to OUR QR / push / link.
 
  Online buyers have no account. Creating an order returns a one-time order token; only its hash
- is stored. Paying or viewing the order needs that token. Prices always come from the database:
- a client-sent price is never read.
+ is stored. Viewing the order and requesting QR or LINK payment needs that token; PN additionally
+ requires the authenticated merchant. Prices always come from the database: a client-sent price
+ is never read.
 */
 
 const ORDER_TOKEN_RE = /^ord_tok_[A-Za-z0-9_-]{32,}$/;
@@ -329,11 +330,14 @@ export function createPosOrder(db: DB, p: Principal, siteId: string, body: Recor
 
 export function getOrder(db: DB, id: string, who: { token?: string | null; principal?: Principal | null }) {
   const o = loadOrder(db, id);
-  if (!canSee(db, o, who)) throw notFound("order not found");
+  const role = canSee(db, o, who);
+  if (!role) throw notFound("order not found");
+  if (role === "MERCHANT") requireScope(who.principal!, "site:read");
   return publicView(db, o);
 }
 
 export function listSiteOrders(db: DB, p: Principal, siteId: string) {
+  requireScope(p, "site:read");
   const s = db.query("SELECT provider_id FROM sites WHERE id = ?").get(siteId) as { provider_id: string } | null;
   if (!s || !actsForProvider(db, p, s.provider_id)) throw notFound("site not found");
   return db.query("SELECT id, channel, total_cents, concept, status, customer_id, due_at, created_at FROM orders WHERE site_id = ? ORDER BY created_at DESC LIMIT 200").all(siteId);
@@ -396,7 +400,8 @@ export async function payOrder(db: DB, cfg: PaymentsConfig, urls: CommerceUrls, 
     const o = loadOrder(db, orderId);
     const role = canSee(db, o, who);
     if (!role) throw notFound("order not found");
-    if (role === "MERCHANT" && !who.principal?.scopes.has("payment:write")) throw new MarketError(403, "FORBIDDEN", "missing scope payment:write");
+    if (role === "MERCHANT") requireScope(who.principal!, "payment:write");
+    if (method === "PN" && role !== "MERCHANT") throw new MarketError(403, "FORBIDDEN", "PN payments require an authenticated merchant");
     if (o.status !== "OPEN") throw conflict(`order is ${o.status}`, o.status === "PAID" ? "ALREADY_PAID" : "INVALID_STATE");
     // Abono (compose FASE 2): the charge amount is chosen against the outstanding balance, never
     // against the order total. Default = everything she still owes; the server caps it there.

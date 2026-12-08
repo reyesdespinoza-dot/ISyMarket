@@ -1,5 +1,5 @@
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
-import type { Principal } from "../core/auth";
+import { requireScope, type Principal } from "../core/auth";
 import { appendEvent } from "../core/audit";
 import type { DB } from "../core/db";
 import { invalid, MarketError, sha256Hex } from "../core/util";
@@ -760,7 +760,8 @@ export async function handleConversationalEdit(
   let actions: ProposedAction[];
   let queryIntents: string[];
 
-  if (adapter) {
+  if (adapter && principal) {
+    requireScope(principal, "site:write");
     engine = adapter.id;
     model = adapter.model;
     const aiRes = await adapter.interpret(rawMessage, draft);

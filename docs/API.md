@@ -11,27 +11,28 @@ Toda ruta `POST` marcada con ★ acepta `Idempotency-Key` (8–128 caracteres `[
 | `POST /v1/tokens/agent` | humano | `token:write` | `{provider_id, scopes?, label?}`; rechaza scopes `HUMAN_ONLY` |
 | `POST /v1/providers` ★ | humano | `provider:write` | `{kind: HUMAN\|COMPUTE\|AGENT, display_name, bio?, capabilities[]}` |
 | `GET /v1/providers/:id` | — | — | |
+| `GET /v1/providers/:id/payout-account` | operador/agente del proveedor | `site:read` | metadatos privados de la cuenta de cobro |
 | `POST /v1/services` ★ | humano | `provider:write` | `{provider_id, title, description, price_cents, delivery_days, validation_mode, requirements?}` |
 | `GET /v1/services?kind=&q=&provider_id=` | — | — | |
 | `POST /v1/tasks` ★ | sí | `task:write` | `{title, description, budget_cents, deadline, provider_kind?, deliverables[], acceptance{mode, criteria[], validators[]}, constraints?}`. Fecha sin hora = 23:59:59 CDMX |
 | `GET /v1/tasks?status=&kind=&q=` | — | — | |
 | `GET /v1/tasks/:id` | — | — | |
 | `POST /v1/tasks/:id/bids` ★ | sí | `bid:write` | `{provider_id, amount_cents, eta_days, message?}`; una por proveedor |
-| `GET /v1/tasks/:id/bids` | sí | — | comprador: todas; proveedor: las suyas |
+| `GET /v1/tasks/:id/bids` | sí | `market:read` | comprador: todas; proveedor: las suyas |
 | `POST /v1/tasks/:id/award` ★ | humano | `award:write` | `{bid_id}` ⇒ contrato v1 `PROPOSED` |
-| `GET /v1/contracts` | sí | — | los míos |
-| `GET /v1/contracts/:id` | parte | — | versiones, firmas, entregas, eventos |
+| `GET /v1/contracts` | sí | `market:read` | los míos |
+| `GET /v1/contracts/:id` | parte | `market:read` | versiones, firmas, entregas, eventos |
 | `POST /v1/contracts/:id/sign` ★ | humano | `contract:sign` | `{version, terms_hash}` |
 | `POST /v1/contracts/:id/amend` ★ | humano | `contract:sign` | `{changes:{amount_cents?, deadline?, deliverables?, acceptance?, description?}}` ⇒ nueva versión |
 | `POST /v1/contracts/:id/cancel` ★ | humano | `contract:sign` | sólo sin entregas |
 | `POST /v1/contracts/:id/deliveries` ★ | proveedor | `delivery:write` | `{content (≤256 KiB texto), filename?, note?}` |
-| `GET /v1/deliveries/:id` | parte | — | `untrusted: true` |
+| `GET /v1/deliveries/:id` | parte | `market:read` | `untrusted: true` |
 | `POST /v1/deliveries/:id/decision` ★ | comprador humano | `acceptance:write` | `{decision: ACCEPT\|REJECT, reason (obligatorio al rechazar), terms_hash}` |
 | `POST /v1/contracts/:id/payments` ★ | comprador humano | `payment:write` | `{method: QR\|PN, phone_number?}`; sólo con trabajo ACCEPTED; devuelve el cobro abierto si ya existe |
-| `GET /v1/contracts/:id/payments` | parte | — | |
-| `GET /v1/payments/:id` | parte | — | estado, `qr_image`, transacciones, anomalías, `live` |
-| `POST /v1/payments/:id/refresh` | parte | — | el servidor consulta a pey; no acepta estados del cliente |
-| `GET /v1/payments/:id/receipt` | parte | — | sólo CONFIRMED; `{receipt, receipt_sha256}` |
+| `GET /v1/contracts/:id/payments` | parte | `market:read` | |
+| `GET /v1/payments/:id` | parte | `market:read` | estado, `qr_image`, transacciones, anomalías, `live` |
+| `POST /v1/payments/:id/refresh` | parte | `market:read` | el servidor consulta a pey; no acepta estados del cliente |
+| `GET /v1/payments/:id/receipt` | parte | `market:read` | sólo CONFIRMED; `{receipt, receipt_sha256}` |
 | `POST /v1/webhooks/pey` | firma Standard Webhooks | — | cuerpo crudo ≤64 KiB; 401 firma inválida, 500 si pey no responde (reintentable) |
 | `GET /v1/config` | — | — | `{payments_mode, payments_real}` |
 | `POST /v1/dev/fixture/payments/:id/pay` | parte | — | **sólo `PEY_MODE=fixture`**; en otro modo 404 |
@@ -57,26 +58,33 @@ Toda ruta `POST` marcada con ★ acepta `Idempotency-Key` (8–128 caracteres `[
 
 ### Sitios y comercio (Fase 4)
 
+`site:read` permite leer datos privados del comercio sin editarlos. `site:write` satisface también
+las comprobaciones de lectura para conservar el flujo de los agentes que editan borradores.
+
 | Método y ruta | Auth | Scope | Notas |
 |---|---|---|---|
 | `POST /v1/sites/propose` | sí | `site:write` | `{description 20-2000}` ⇒ `{proposal{…SiteSpec, products}, model, fixture, stored:false}`; propuesta del asistente validada como entrada humana; **no guarda nada**. `503 ASSISTANT_DISABLED`, `422 PROPOSAL_INVALID`/`LLM_REFUSED`, `502 LLM_FAILED`; límite por usuario |
 | `POST /v1/sites` ★ | sí | `site:write` | `{provider_id, slug, name, tagline, about, theme, accent, contact{whatsapp?,email?,address?}, faq[]}`; texto con `<!--` o `javascript:` rechazado; slugs reservados |
-| `GET /v1/sites` · `GET /v1/sites/:id` | sí | — | sólo sitios de proveedores que operas; incluye archivos publicados con sha256 |
+| `GET /v1/sites` · `GET /v1/sites/:id` | sí | `site:read` | sólo sitios de proveedores que operas; incluye archivos publicados con sha256 |
 | `POST /v1/sites/:id/spec` ★ | sí | `site:write` | reemplaza el `SiteSpec` (borrador) |
 | `POST /v1/sites/:id/products` ★ | sí | `site:write` | `{products:[{sku,name,price_cents,category?,description?,image_url? (https)}]}` |
 | `POST /v1/sites/:id/versions` ★ | sí | `site:write` | construye el borrador (spec + productos activos) como **versión inmutable** ⇒ `{id, n, build_sha256, preview_url, preview_expires_at}`; el token de preview se muestra una vez (24 h). Un agente ligado puede construir, no publicar |
-| `GET /v1/sites/:id/versions` · `GET /v1/sites/:id/deploys` | sí | — | historial; `live` marca la versión publicada |
+| `GET /v1/sites/:id/versions` · `GET /v1/sites/:id/deploys` | sí | `site:read` | historial; `live` marca la versión publicada |
 | `POST /v1/sites/:id/versions/:vid/preview` | sí | `site:write` | nuevo enlace de preview para una versión existente |
 | `POST /v1/sites/:id/publish` ★ | humano | `site:publish` | `{version_id?}`: despliega en el `HostingProvider` y luego cambia el puntero en una transacción; sin `version_id` construye y publica en un paso. `422 BUILD_FAILED`, `409 STALE_BUILD`, `502 HOSTING_FAILED` (nada cambia) |
 | `POST /v1/sites/:id/rollback` ★ | humano | `site:publish` | `{version_id}` de una versión que ya estuvo publicada (`409 NEVER_PUBLISHED`; la actual ⇒ `409 INVALID_STATE`) |
-| `GET /v1/sites/:id/orders` | sí | — | pedidos de la tienda |
+| `GET /v1/sites/:id/orders` | sí | `site:read` | pedidos de la tienda |
 | `POST /v1/sites/:id/pos-orders` ★ | humano | `payment:write` | caja: `{items[]}` o `{amount_cents 100..5000000, concept?}` |
 | `GET /v1/public/stores/:slug` | — | — | catálogo público (precios del servidor) |
 | `POST /v1/public/stores/:slug/orders` | — | — | pedido en línea anónimo ⇒ `order_token` (sólo su hash se guarda); con límite por IP |
-| `GET /v1/orders/:id` · `GET /v1/orders/:id/receipt` | `x-order-token` o comerciante | — | |
-| `POST /v1/orders/:id/pay` | `x-order-token` o comerciante | — | `{method: QR\|PN\|LINK, phone_number? (PN)}`; `LINK` (tarjeta) sólo en cuenta propia y con `ISYMARKET_PUBLIC_URL` https |
+| `GET /v1/orders/:id` · `GET /v1/orders/:id/receipt` | `x-order-token` o comerciante | `—` / `site:read` | el token de pedido conserva acceso sólo a su pedido |
+| `POST /v1/orders/:id/pay` | `x-order-token` o comerciante | — | Token de pedido: `{method: QR\|LINK}`. Un comerciante autenticado con `payment:write` también puede usar `PN` con `phone_number`; `LINK` (tarjeta) sólo en cuenta propia y con `ISYMARKET_PUBLIC_URL` https |
 | `POST /v1/orders/:id/refresh` | `x-order-token` o comerciante | — | el servidor consulta a Pey; no acepta estados del cliente |
 | `POST /v1/orders/:id/cancel` | comerciante humano | `payment:write` | sólo pedidos OPEN sin cobro en liquidación (`AWAITING_BANK`/`CONFIRMED`) |
+| `GET /v1/sites/:id/customers` · `GET /v1/sites/:id/customers/:id` | comerciante | `site:read` | clientela, notas y saldos derivados |
+| `GET /v1/sites/:id/offers` · `GET /v1/sites/:id/offers/:sku` | comerciante | `site:read` | catálogo e inventario privados |
+| `GET /v1/sites/:id/accounting/*` | comerciante | `site:read` | libro, resumen, conciliación y exportación |
+| `GET /v1/sites/:id/assets` · `GET /v1/sites/:id/assets/:id` | comerciante | `site:read` | evidencia y decisiones de derechos privadas |
 | `POST /v1/dev/fixture/orders/:id/pay` | — | — | **sólo `PEY_MODE=fixture`**; 404 en otro modo |
 | `GET /s/<slug>/…` | — | — | archivos de la versión publicada, CSP `sandbox` sin `allow-same-origin` |
 | `GET /preview/<ver_id>/<spv_token>/…` | token en la ruta | — | misma CSP + `x-robots-tag: noindex`, `cache-control: no-store`; token caducado o ajeno ⇒ 404 |

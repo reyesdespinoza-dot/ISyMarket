@@ -1415,9 +1415,10 @@ export function getSession(db: DB, p: Principal, id: string, after = 0) {
 }
 
 export function listSessions(db: DB, p: Principal, siteId: string) {
-  const site = db.query("SELECT provider_id FROM sites WHERE id = ?").get(siteId) as { provider_id: string } | null;
-  if (!site || !actsForProvider(db, p, site.provider_id) || p.agentProviderId) throw notFound("site not found");
+  if (p.agentProviderId) throw notFound("site not found");
   requireHumanSessionAccess(p);
+  const site = db.query("SELECT provider_id FROM sites WHERE id = ?").get(siteId) as { provider_id: string } | null;
+  if (!site || !actsForProvider(db, p, site.provider_id)) throw notFound("site not found");
   return db.query("SELECT id, backend, model, task, status, tool_calls, result, created_at, finished_at FROM agent_sessions WHERE site_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 20").all(siteId, p.userId);
 }
 

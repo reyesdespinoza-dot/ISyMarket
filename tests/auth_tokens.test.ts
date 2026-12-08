@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { openDb } from "../src/core/db";
 import { createApp } from "../src/api/server";
-import { harness } from "./helpers";
+import { activeContract, harness } from "./helpers";
 
 describe("tokens: expiry, revocation, delegate scopes (S02/S03)", () => {
   test("expired token is rejected", async () => {
@@ -50,7 +50,7 @@ describe("tokens: expiry, revocation, delegate scopes (S02/S03)", () => {
   test("delegate token publishes tasks but cannot award, sign, pay or hold other scopes", async () => {
     const h = harness();
     const a = await h.user("alice");
-    for (const bad of [["award:write"], ["bid:write"], ["payment:write"], ["token:write"]]) {
+    for (const bad of [["award:write"], ["bid:write"], ["payment:write"], ["token:write"], ["site:read"]]) {
       expect((await a.call("POST", "/v1/tokens/delegate", { scopes: bad })).status).toBe(403);
     }
     const d = await a.call("POST", "/v1/tokens/delegate", {});
@@ -79,6 +79,58 @@ describe("tokens: expiry, revocation, delegate scopes (S02/S03)", () => {
     const del = h.client(d.json.token);
     expect((await del.call("POST", "/v1/providers", { kind: "HUMAN", display_name: "X", capabilities: ["x"] })).status).toBe(403);
     expect((await del.call("POST", "/v1/tokens/delegate", {})).status).toBe(403);
+  });
+
+  test("reduced tokens cannot read private market or merchant records", async () => {
+    const h = harness();
+    const s = await activeContract(h);
+    const delivery = await s.seller.call("POST", `/v1/contracts/${s.contractId}/deliveries`, { content: "private delivery" });
+    const site = await s.seller.call("POST", "/v1/sites", {
+      provider_id: s.providerId,
+      slug: "private-" + Math.random().toString(36).slice(2, 10),
+      name: "Private shop",
+    });
+    const customer = await s.seller.call("POST", `/v1/sites/${site.json.id}/customers`, { display_name: "Private customer", note: "Private note" });
+
+    const emptyDelegate = await s.seller.call("POST", "/v1/tokens/delegate", { scopes: [] });
+    const taskDelegate = await s.seller.call("POST", "/v1/tokens/delegate", { scopes: ["task:write"] });
+    const emptyAgent = await s.seller.call("POST", "/v1/tokens/agent", { provider_id: s.providerId, scopes: [] });
+    const bidAgent = await s.seller.call("POST", "/v1/tokens/agent", { provider_id: s.providerId, scopes: ["bid:write"] });
+    const privateReads = [
+      `/v1/tasks/${s.taskId}/bids`,
+      "/v1/contracts",
+      `/v1/contracts/${s.contractId}`,
+      `/v1/deliveries/${delivery.json.delivery_id}`,
+      "/v1/sites",
+      `/v1/sites/${site.json.id}`,
+      `/v1/sites/${site.json.id}/customers/${customer.json.id}`,
+      `/v1/sites/${site.json.id}/accounting/summary`,
+      `/v1/providers/${s.providerId}/payout-account`,
+    ];
+    for (const token of [emptyDelegate.json.token, taskDelegate.json.token, emptyAgent.json.token, bidAgent.json.token]) {
+      const reduced = h.client(token);
+      for (const path of privateReads) expect((await reduced.call("GET", path)).status).toBe(403);
+    }
+
+    const sellerDelegateToken = await s.seller.call("POST", "/v1/tokens/delegate", {});
+    const sellerDelegate = h.client(sellerDelegateToken.json.token);
+    expect((await sellerDelegate.call("GET", `/v1/tasks/${s.taskId}/bids`)).json).toEqual([]);
+    expect((await sellerDelegate.call("GET", "/v1/contracts")).json).toEqual([]);
+    expect((await sellerDelegate.call("GET", `/v1/contracts/${s.contractId}`)).status).toBe(404);
+
+    const buyerDelegateToken = await s.buyer.call("POST", "/v1/tokens/delegate", {});
+    const buyerDelegate = h.client(buyerDelegateToken.json.token);
+    expect((await buyerDelegate.call("GET", `/v1/contracts/${s.contractId}`)).status).toBe(200);
+
+    const scopedToken = await s.seller.call("POST", "/v1/tokens/agent", {
+      provider_id: s.providerId,
+      scopes: ["market:read", "site:read"],
+    });
+    const scoped = h.client(scopedToken.json.token);
+    expect((await scoped.call("GET", `/v1/contracts/${s.contractId}`)).status).toBe(200);
+    expect((await scoped.call("GET", `/v1/deliveries/${delivery.json.delivery_id}`)).status).toBe(200);
+    expect((await scoped.call("GET", `/v1/sites/${site.json.id}`)).status).toBe(200);
+    expect((await scoped.call("GET", `/v1/sites/${site.json.id}/customers/${customer.json.id}`)).status).toBe(200);
   });
 });
 

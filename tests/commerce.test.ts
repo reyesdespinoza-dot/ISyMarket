@@ -184,6 +184,23 @@ test("CoDi QR: order -> QR to the merchant's own account -> signed webhook -> pe
   expect(verifyChain(env.h.db).ok).toBe(true);
 });
 
+test("online order tokens cannot send CoDi pushes, while QR checkout remains available", async () => {
+  const env = setup();
+  const s = await store(env);
+  const o = await order(env, s.slug);
+
+  const denied = await buyerCall(env, "POST", `/v1/orders/${o.id}/pay`, o.token, { method: "PN", phone_number: "5598765432" });
+  expect(denied.status).toBe(403);
+  expect(denied.json.error.code).toBe("FORBIDDEN");
+  expect(env.pey.pns.size).toBe(0);
+  expect((env.h.db.query("SELECT COUNT(*) AS n FROM order_payments WHERE order_id = ?").get(o.id) as { n: number }).n).toBe(0);
+
+  const qr = await buyerCall(env, "POST", `/v1/orders/${o.id}/pay`, o.token, { method: "QR" });
+  expect(qr.status).toBe(201);
+  expect(qr.json.payment.method).toBe("QR");
+  expect(env.pey.qrs.size).toBe(1);
+});
+
 test("forged webhook, wrong amount and a second payment never mark an order paid", async () => {
   const env = setup();
   const s = await store(env);

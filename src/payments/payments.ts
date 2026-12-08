@@ -167,6 +167,7 @@ export async function requestPayment(db: DB, cfg: PaymentsConfig, p: Principal, 
 }
 
 export function getPayment(db: DB, p: Principal, id: string) {
+  requireScope(p, "market:read");
   const r = db.query("SELECT * FROM payment_requests WHERE id = ?").get(id) as Record<string, unknown> | null;
   if (!r) throw notFound("payment not found");
   const c = loadContractForPayment(db, String(r.contract_id));
@@ -177,6 +178,7 @@ export function getPayment(db: DB, p: Principal, id: string) {
 }
 
 export function listContractPayments(db: DB, p: Principal, contractId: string) {
+  requireScope(p, "market:read");
   const c = loadContractForPayment(db, contractId);
   if (!partyRole(db, p, c)) throw notFound("contract not found");
   return db.query("SELECT id, status, method, amount_cents, live, expires_at, created_at FROM payment_requests WHERE contract_id = ? ORDER BY created_at").all(contractId);
@@ -379,6 +381,7 @@ export function paymentReceipt(db: DB, p: Principal, id: string) {
 }
 
 export function getProviderPayoutAccount(db: DB, p: Principal, providerId: string) {
+  requireScope(p, "site:read");
   if (!actsForProvider(db, p, providerId)) throw notFound("provider not found");
   const row = db
     .query("SELECT provider_id, pey_bank_account_id, holder_name, clabe_last4, codi_status, owner_verified, updated_at FROM payout_accounts WHERE provider_id = ?")

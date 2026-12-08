@@ -45,6 +45,7 @@ export function validateGtin(raw: unknown, field = "gtin"): string | null {
 }
 
 function loadOwnedSite(db: DB, p: Principal, siteId: string) {
+  requireScope(p, "site:read");
   const s = db.query("SELECT id, provider_id, slug, status FROM sites WHERE id = ?").get(siteId) as
     | { id: string; provider_id: string; slug: string; status: string }
     | null;
