@@ -74,7 +74,7 @@ Toda ruta `POST` marcada con ★ acepta `Idempotency-Key` (8–128 caracteres `[
 | `GET /v1/public/stores/:slug` | — | — | catálogo público (precios del servidor) |
 | `POST /v1/public/stores/:slug/orders` | — | — | pedido en línea anónimo ⇒ `order_token` (sólo su hash se guarda); con límite por IP |
 | `GET /v1/orders/:id` · `GET /v1/orders/:id/receipt` | `x-order-token` o comerciante | — | |
-| `POST /v1/orders/:id/pay` | `x-order-token` o comerciante | — | `{method: QR\|PN\|LINK, phone_number? (PN)}`; `LINK` (tarjeta) sólo en cuenta propia y con `ISYMARKET_PUBLIC_URL` https |
+| `POST /v1/orders/:id/pay` | `x-order-token` o comerciante | — | Token de pedido: `{method: QR\|LINK}`. Un comerciante autenticado con `payment:write` también puede usar `PN` con `phone_number`; `LINK` (tarjeta) sólo en cuenta propia y con `ISYMARKET_PUBLIC_URL` https |
 | `POST /v1/orders/:id/refresh` | `x-order-token` o comerciante | — | el servidor consulta a Pey; no acepta estados del cliente |
 | `POST /v1/orders/:id/cancel` | comerciante | — | sólo pedidos OPEN sin cobro en liquidación (`AWAITING_BANK`/`CONFIRMED`) |
 | `POST /v1/dev/fixture/orders/:id/pay` | — | — | **sólo `PEY_MODE=fixture`**; 404 en otro modo |
