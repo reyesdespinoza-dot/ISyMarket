@@ -5,6 +5,7 @@ import { canonical, conflict, forbidden, invalid, MarketError, newId, notFound, 
 import { actsForProvider } from "../market/catalog";
 import { partyRole, type Terms } from "../market/contracts";
 import { assertValidClabe } from "./clabe";
+import { payoutKycForProvider, provePayoutOwnership, resolvePayoutEligibility, type PayoutMode, type PayoutPolicyConfig } from "./payout_policy";
 import { mxnToCents, PeyError, type PeyClient, type PeyTransaction } from "./pey_client";
 import { verifyStandardWebhook, WebhookVerificationError } from "./standard_webhooks";
 import { handleCommerceEvent } from "../commerce/orders";
@@ -27,16 +28,11 @@ import { handleCommerceEvent } from "../commerce/orders";
                  ACTIVE account. Anything else is refused: no concentrator account, no custody.
 */
 
-export type PaymentsMode = "off" | "fixture" | "live";
+export type PaymentsMode = PayoutMode;
 
-export interface PaymentsConfig {
-  mode: PaymentsMode;
+export interface PaymentsConfig extends PayoutPolicyConfig {
   client: PeyClient | null;
   webhookSecret: string;
-  /** ISyMarket handle of the person who owns the pey account behind PEY_API_KEY. */
-  accountOwnerHandle: string | null;
-  /** Set only after pey/Koshi authorises the platform model in writing (terms §5.4). */
-  platformAuthorized: boolean;
   qrExpirationS: number;
 }
 
@@ -65,21 +61,9 @@ function loadContractForPayment(db: DB, contractId: string) {
 }
 
 function payoutRoute(db: DB, cfg: PaymentsConfig, terms: Terms): { route: "OWN_ACCOUNT" | "PLATFORM_5_4"; bankAccountId?: string } {
-  const owner = cfg.accountOwnerHandle
-    ? (db.query("SELECT id FROM users WHERE handle = ?").get(cfg.accountOwnerHandle.toLowerCase()) as { id: string } | null)
-    : null;
-  if (owner && owner.id === terms.beneficiary.user_id) return { route: "OWN_ACCOUNT" };
-  if (cfg.platformAuthorized) {
-    const acct = db.query("SELECT pey_bank_account_id, codi_status, owner_verified FROM payout_accounts WHERE provider_id = ?").get(terms.parties.provider.provider_id) as
-      | { pey_bank_account_id: string; codi_status: string; owner_verified: number }
-      | null;
-    if (acct && acct.codi_status === "ACTIVE" && acct.owner_verified === 1) return { route: "PLATFORM_5_4", bankAccountId: acct.pey_bank_account_id };
-    throw conflict("the provider has no ACTIVE, owner-verified pey account of their own", "PAYOUT_NOT_ELIGIBLE");
-  }
-  throw conflict(
-    "pey's API terms (§3.3) forbid charging in favour of third-party accounts without written authorisation; only the pey account holder can receive CoDi payments on this server",
-    "PAYOUT_NOT_ELIGIBLE",
-  );
+  const result = resolvePayoutEligibility(db, cfg, terms.beneficiary.user_id, terms.parties.provider.provider_id);
+  if (!result.eligible || result.route === "NONE") throw conflict(result.reason!, "PAYOUT_NOT_ELIGIBLE");
+  return { route: result.route, ...(result.bankAccountId ? { bankAccountId: result.bankAccountId } : {}) };
 }
 
 function expireStale(db: DB, contractId: string) {
@@ -308,7 +292,10 @@ export async function handlePeyWebhook(db: DB, cfg: PaymentsConfig, rawBody: str
   const mark = (status: string, detail: string) => db.query("UPDATE webhook_receipts SET status = ?, detail = ?, updated_at = ? WHERE webhook_id = ?").run(status, detail.slice(0, 500), nowIso(), id);
 
   if (type === "bank.account.updated") {
-    const r = db.query("UPDATE payout_accounts SET codi_status = ?, updated_at = ? WHERE pey_bank_account_id = ?").run(String(ev.codiStatus ?? "ACTIVE"), now, String(ev.bankAccountId ?? ""));
+    const codiStatus = String(ev.codiStatus ?? "ACTIVE");
+    const nextVerified = cfg.mode === "fixture" && codiStatus === "ACTIVE" ? 1 : 0;
+    const r = db.query("UPDATE payout_accounts SET codi_status = ?, owner_verified = ?, ownership_proof = NULL, updated_at = ? WHERE pey_bank_account_id = ?")
+      .run(codiStatus, nextVerified, now, String(ev.bankAccountId ?? ""));
     mark(r.changes ? "PROCESSED" : "IGNORED", r.changes ? "payout account updated" : "unknown bank account");
     return { status: 200, body: { ok: true } };
   }
@@ -443,9 +430,13 @@ export async function upsertProviderPayoutAccount(
   }
 
   const prov = db.query("SELECT display_name FROM providers WHERE id = ?").get(providerId) as { display_name: string } | null;
+  const payoutKyc = payoutKycForProvider(cfg, providerId);
+  if (cfg.mode === "live" && payoutKyc && clabeDigits && sha256Hex(clabeDigits) !== payoutKyc.clabeSha256) {
+    throw invalid("La CLABE no coincide con la identidad de cobro verificada por el operador de la plataforma.");
+  }
   const rawHolder = typeof body.holder_name === "string" ? body.holder_name.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 120) : "";
-  const holderName = rawHolder || prov?.display_name || "Comercio";
-  const entity = body.entity === "BUSINESS" ? "BUSINESS" : "PERSON";
+  const holderName = cfg.mode === "live" && payoutKyc ? payoutKyc.legalName : rawHolder || prov?.display_name || "Comercio";
+  const entity = cfg.mode === "live" && payoutKyc ? payoutKyc.entity : body.entity === "BUSINESS" ? "BUSINESS" : "PERSON";
 
   const existing = db
     .query("SELECT clabe_last4 FROM payout_accounts WHERE provider_id = ?")
@@ -464,6 +455,7 @@ export async function upsertProviderPayoutAccount(
           name: holderName,
           clabe: clabeDigits,
           entity,
+          ...(payoutKyc ? { taxId: payoutKyc.taxId } : {}),
         });
         peyBankAccountId = reg.id;
         codiStatus = reg.codiStatus;
@@ -502,6 +494,7 @@ export async function upsertProviderPayoutAccount(
          clabe_last4 = excluded.clabe_last4,
          codi_status = excluded.codi_status,
          owner_verified = excluded.owner_verified,
+         ownership_proof = NULL,
          updated_at = excluded.updated_at`,
     ).run(providerId, peyBankAccountId, holderName, clabeLast4, codiStatus, ownerVerified, now);
     appendEvent(db, {
@@ -533,11 +526,13 @@ export async function refreshProviderPayoutAccount(
     try {
       const remote = await cfg.client.getBankAccount(cur.pey_bank_account_id);
       if (remote) {
-        const nextVerified = remote.codiStatus === "ACTIVE" ? 1 : cur.owner_verified;
+        const ownershipProof = provePayoutOwnership(cfg, providerId, cur.pey_bank_account_id, remote);
+        const nextVerified = cfg.mode === "fixture" && remote.codiStatus === "ACTIVE" ? 1 : ownershipProof ? 1 : 0;
         db.transaction(() => {
-          db.query("UPDATE payout_accounts SET codi_status = ?, owner_verified = ?, updated_at = ? WHERE provider_id = ?").run(
+          db.query("UPDATE payout_accounts SET codi_status = ?, owner_verified = ?, ownership_proof = ?, updated_at = ? WHERE provider_id = ?").run(
             remote.codiStatus,
             nextVerified,
+            ownershipProof,
             nowIso(),
             providerId,
           );

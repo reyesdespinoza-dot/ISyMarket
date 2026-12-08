@@ -12,6 +12,7 @@ import { reapOrphanSessions, workbenchFromEnv } from "../agents/workbench";
 import { FixturePeyClient } from "../payments/fixture_pey";
 import { HttpPeyClient } from "../payments/pey_client";
 import { pinPaymentsMode, type PaymentsConfig, type PaymentsMode } from "../payments/payments";
+import { parseProviderPayoutKyc } from "../payments/payout_policy";
 
 const dbPath = process.env.ISYMARKET_DB ?? "data/isymarket.sqlite";
 if (dbPath !== ":memory:") mkdirSync(dirname(dbPath), { recursive: true });
@@ -30,6 +31,7 @@ const payments: PaymentsConfig = {
   webhookSecret,
   accountOwnerHandle: process.env.PEY_ACCOUNT_OWNER_HANDLE ?? null,
   platformAuthorized: process.env.PEY_PLATFORM_AUTHORIZED_5_4 === "1",
+  payoutKyc: parseProviderPayoutKyc(process.env.PEY_PROVIDER_KYC_JSON),
   qrExpirationS: Math.max(360, Number(process.env.PEY_QR_EXPIRATION_S ?? 900)),
 };
 pinPaymentsMode(db, mode);

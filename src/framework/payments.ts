@@ -1,6 +1,7 @@
 import type { DB } from "../core/db";
 import { conflict, invalid } from "../core/util";
 import type { PaymentsConfig, PaymentsMode } from "../payments/payments";
+import { resolvePayoutEligibility } from "../payments/payout_policy";
 import { verifyStandardWebhook } from "../payments/standard_webhooks";
 import type { PeyClient, PeyTransaction } from "../payments/pey_client";
 
@@ -86,30 +87,7 @@ export class PeyPaymentAdapter implements PaymentAdapter {
   }
 
   validatePayoutEligibility(db: DB, beneficiaryUserId: string, providerId: string): PayoutEligibilityResult {
-    const owner = this.cfg.accountOwnerHandle
-      ? (db.query("SELECT id FROM users WHERE handle = ?").get(this.cfg.accountOwnerHandle.toLowerCase()) as { id: string } | null)
-      : null;
-    if (owner && owner.id === beneficiaryUserId) {
-      return { eligible: true, route: "OWN_ACCOUNT" };
-    }
-    if (this.cfg.platformAuthorized) {
-      const acct = db
-        .query("SELECT pey_bank_account_id, codi_status, owner_verified FROM payout_accounts WHERE provider_id = ?")
-        .get(providerId) as { pey_bank_account_id: string; codi_status: string; owner_verified: number } | null;
-      if (acct && acct.codi_status === "ACTIVE" && acct.owner_verified === 1) {
-        return { eligible: true, route: "PLATFORM_5_4", bankAccountId: acct.pey_bank_account_id };
-      }
-      return {
-        eligible: false,
-        route: "NONE",
-        reason: "the provider has no ACTIVE, owner-verified pey account of their own",
-      };
-    }
-    return {
-      eligible: false,
-      route: "NONE",
-      reason: "pey API terms (§3.3) forbid charging in favour of third-party accounts without written §5.4 authorisation",
-    };
+    return resolvePayoutEligibility(db, this.cfg, beneficiaryUserId, providerId);
   }
 
   private requireClient(): PeyClient {

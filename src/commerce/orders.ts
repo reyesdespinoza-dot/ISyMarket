@@ -5,6 +5,7 @@ import { canonical, conflict, forbidden, invalid, MarketError, newId, notFound, 
 import { actsForProvider } from "../market/catalog";
 import { mxnToCents, PeyError, type PeyClient, type PeyTransaction } from "../payments/pey_client";
 import type { PaymentsConfig } from "../payments/payments";
+import { resolvePayoutEligibility } from "../payments/payout_policy";
 import { publishedSnapshot } from "./sites";
 import type { ProductVariantGroup, ShippingSpec } from "./sitegen";
 import { releaseOrderInventoryInTx, reserveOrderInventoryInTx } from "./catalog_engine";
@@ -348,16 +349,9 @@ function merchantRoute(db: DB, cfg: PaymentsConfig, siteId: string): { route: "O
     provider_id: string;
     operator_user_id: string;
   };
-  const owner = cfg.accountOwnerHandle ? (db.query("SELECT id FROM users WHERE handle = ?").get(cfg.accountOwnerHandle.toLowerCase()) as { id: string } | null) : null;
-  if (owner && owner.id === s.operator_user_id) return { route: "OWN_ACCOUNT" };
-  if (cfg.platformAuthorized) {
-    const acct = db.query("SELECT pey_bank_account_id, codi_status, owner_verified FROM payout_accounts WHERE provider_id = ?").get(s.provider_id) as
-      | { pey_bank_account_id: string; codi_status: string; owner_verified: number }
-      | null;
-    if (acct && acct.codi_status === "ACTIVE" && acct.owner_verified === 1) return { route: "PLATFORM_5_4", bankAccountId: acct.pey_bank_account_id };
-    throw conflict("this store has no ACTIVE, owner-verified pey account of its own", "PAYOUT_NOT_ELIGIBLE");
-  }
-  throw conflict("pey's API terms (§3.3) forbid charging in favour of third-party accounts without written authorisation; this store cannot receive CoDi payments on this server", "PAYOUT_NOT_ELIGIBLE");
+  const result = resolvePayoutEligibility(db, cfg, s.operator_user_id, s.provider_id);
+  if (!result.eligible || result.route === "NONE") throw conflict(result.reason!, "PAYOUT_NOT_ELIGIBLE");
+  return { route: result.route, ...(result.bankAccountId ? { bankAccountId: result.bankAccountId } : {}) };
 }
 
 function expireStaleOrderPayments(db: DB, orderId: string) {

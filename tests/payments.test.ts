@@ -4,6 +4,7 @@ import { verifyChain } from "../src/core/audit";
 import { canonical, sha256Hex } from "../src/core/util";
 import { FixturePeyClient } from "../src/payments/fixture_pey";
 import { handlePeyWebhook, pinPaymentsMode, type PaymentsConfig } from "../src/payments/payments";
+import { parseProviderPayoutKyc, provePayoutOwnership, resolvePayoutEligibility } from "../src/payments/payout_policy";
 import { signStandardWebhook, verifyStandardWebhook } from "../src/payments/standard_webhooks";
 import { activeContract, harness } from "./helpers";
 
@@ -193,6 +194,49 @@ test("payment gates: only after acceptance, only the buyer, one open request, on
   const again = await s.buyer.call("POST", `/v1/contracts/${s.contractId}/payments`, {});
   expect(again.json.id).toBe(ok.json.id); // same open request, no second QR
   expect(env.pey.qrs.size).toBe(1);
+});
+
+test("live platform payouts require an exact KYC-bound ownership proof", async () => {
+  const env = setup({ platformAuthorized: true });
+  const seller = await env.h.user("verified_merchant");
+  const provider = (await seller.call("POST", "/v1/providers", { kind: "HUMAN", display_name: "Comercio Verificado" })).json;
+  const payoutKyc = parseProviderPayoutKyc(JSON.stringify({
+    [provider.id]: {
+      legal_name: "Comercio Verificado",
+      tax_id: "XAXX010101000",
+      entity: "PERSON",
+      clabe: "012180001234567899",
+    },
+  }));
+  const livePolicy = { ...env.cfg, mode: "live" as const, accountOwnerHandle: null, payoutKyc };
+  const verifiedRemote = {
+    id: "BA_VERIFIED",
+    codiStatus: "ACTIVE" as const,
+    name: "Comercio Verificado",
+    taxId: "XAXX010101000",
+    entity: "PERSON" as const,
+    clabe: "012180001234567899",
+  };
+
+  env.h.db.query("INSERT INTO payout_accounts (provider_id, pey_bank_account_id, holder_name, clabe_last4, codi_status, owner_verified, updated_at) VALUES (?,?,?,?,?,1,?)")
+    .run(provider.id, "BA_ATTACKER", "Third Party", "5713", "ACTIVE", "x");
+  expect(resolvePayoutEligibility(env.h.db, livePolicy, seller.id, provider.id).eligible).toBe(false);
+  expect(provePayoutOwnership(livePolicy, provider.id, "BA_ATTACKER", verifiedRemote)).toBeNull();
+  expect(provePayoutOwnership(livePolicy, provider.id, verifiedRemote.id, { ...verifiedRemote, name: "Third Party" })).toBeNull();
+  expect(provePayoutOwnership(livePolicy, provider.id, verifiedRemote.id, { ...verifiedRemote, taxId: "XEXX010101000" })).toBeNull();
+  expect(provePayoutOwnership(livePolicy, provider.id, verifiedRemote.id, { ...verifiedRemote, clabe: "012180015826225713" })).toBeNull();
+  expect(provePayoutOwnership(livePolicy, provider.id, verifiedRemote.id, { ...verifiedRemote, taxId: undefined })).toBeNull();
+
+  const proof = provePayoutOwnership(livePolicy, provider.id, verifiedRemote.id, verifiedRemote)!;
+  env.h.db.query("UPDATE payout_accounts SET ownership_proof = ? WHERE provider_id = ?").run(proof, provider.id);
+  expect(resolvePayoutEligibility(env.h.db, livePolicy, seller.id, provider.id).eligible).toBe(false);
+
+  env.h.db.query("UPDATE payout_accounts SET pey_bank_account_id = ? WHERE provider_id = ?").run(verifiedRemote.id, provider.id);
+  expect(resolvePayoutEligibility(env.h.db, livePolicy, seller.id, provider.id)).toEqual({
+    eligible: true,
+    route: "PLATFORM_5_4",
+    bankAccountId: verifiedRemote.id,
+  });
 });
 
 test("pey failures: rejection allows retry; lost response blocks a second QR, and a later webhook adopts it", async () => {
