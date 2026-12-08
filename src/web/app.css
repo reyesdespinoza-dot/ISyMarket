@@ -546,6 +546,51 @@ dialog.confirm .actions { display: flex; justify-content: flex-end; gap: var(--s
 .im-pill-badge.terra .b-dot { background: var(--terra); }
 .im-pill-badge.human .b-dot { background: var(--human); }
 .im-pill-badge.compute .b-dot { background: var(--compute); }
+
+/* Chips picables: pica y la palabra rara se explica, como prometió la portada.
+   <details> nativo = funciona con dedo, teclado y lector de pantalla. */
+.im-chip { position: relative; }
+.im-chip summary {
+  list-style: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  min-height: 40px;
+  border-radius: var(--r-pill);
+  font-size: .95rem;
+  font-weight: 600;
+  color: var(--ink-2);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  border: 1px solid var(--line-strong);
+  transition: border-color 180ms var(--ease), color 180ms var(--ease);
+}
+.im-chip summary::-webkit-details-marker { display: none; }
+.im-chip summary:hover { border-color: var(--acc); color: var(--ink); }
+.im-chip summary:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.im-chip .chip-plus {
+  font-size: .72rem; font-weight: 700; color: var(--acc-ink, #0d5c50);
+  background: color-mix(in srgb, var(--acc) 22%, transparent);
+  border-radius: 999px; padding: 1px 7px; flex: none;
+}
+.im-chip[open] summary { border-color: var(--acc); color: var(--ink); }
+.im-chip p {
+  margin: 8px 0 0;
+  padding: 12px 14px;
+  max-width: 46ch;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md, 12px);
+  font-size: 1rem;
+  line-height: 1.55;
+  color: var(--ink-2);
+  box-shadow: var(--shadow-2);
+}
+
+/* Héroe plano (sin orbital ni campo): una columna, letra que se lee sin lentes. */
+.im-hero-plain { grid-template-columns: minmax(0, 1fr); }
+.im-hero-plain .im-lead { font-size: clamp(1.125rem, 1rem + .6vw, 1.35rem); line-height: 1.55; }
 .im-hero h1 {
   font-family: var(--font-display);
   font-size: clamp(2.25rem, 1.4rem + 2.8vw, 3.65rem);

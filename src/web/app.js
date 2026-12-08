@@ -389,33 +389,43 @@ function revealActiveNav() {
 }
 revealActiveNav();
 
+// Carátula: cada palabra que la gente no conoce se explica tocándola.
+// <details> = pica y se despliega; el texto siempre va por textContent (h()).
+function explainChip(label, text) {
+  return h("details", { class: "im-chip" },
+    h("summary", {}, label, h("span", { class: "chip-plus", "aria-hidden": "true" }, "¿?")),
+    h("p", {}, text));
+}
+
 async function market() {
   const [tasks, services] = await Promise.all([api("GET", "/v1/tasks"), api("GET", "/v1/services")]);
-  const heroSec = h("section", { class: "im-hero" },
+  const heroSec = h("section", { class: "im-hero im-hero-plain" },
     h("div", { class: "im-hero-copy" },
       h("div", { class: "im-badge-strip" },
-        h("span", { class: "im-pill-badge" }, h("span", { class: "b-dot" }), "CoDi vía Pey"),
-        h("span", { class: "im-pill-badge terra" }, h("span", { class: "b-dot" }), "0% custodia"),
-        h("span", { class: "im-pill-badge human" }, h("span", { class: "b-dot" }), "Studio CoDIA"),
-        h("span", { class: "im-pill-badge compute" }, h("span", { class: "b-dot" }), "Recibo verificable"),
+        explainChip("Cada peso, directo a tu cuenta",
+          "Tu cliente paga desde la app de su banco. Pey lleva el dinero hasta tu cuenta. Tú sólo ves el «Confirmado por el banco»."),
+        explainChip("¿Qué es CoDi?",
+          "CoDi es cobro por celular. Tu cliente escanea el código con la app de su banco, su banco le pide confirmar el pago, y el dinero pasa de su cuenta a la tuya. Una transferencia que el banco hace solo: sin efectivo, sin tarjeta."),
+        explainChip("¿Qué es Pey?",
+          "Pey mueve el dinero entre bancos. Cuando tu cliente paga con CoDi, Pey se encarga de que el dinero salga del banco de él y llegue a tu cuenta. No guardamos tu dinero: Pey es mensajero, no bóveda."),
+        explainChip("Recibo verificable",
+          "Cada pago te deja un comprobante firmado por el banco. Si un día hay una duda, ahí está la prueba."),
       ),
-      h("h1", {}, "Tu tienda lista hoy. Cobros CoDi directos a tu cuenta."),
+      h("h1", {}, "Tu tienda, en 3 minutos."),
       h("p", { class: "im-lead" },
-        "Digitaliza tu catálogo, inventario y pedidos en minutos con Modo Fácil o con CoDIA. Cada venta se liquida con CoDi vía Pey directo a tu cuenta: ISyMarket nunca retiene ni toca tu dinero."),
+        "Habla con CoDIA y ella la arma: ella pregunta, tú contestas, ella construye. Vendiste, te pagaron: ya está en tu cuenta."),
       h("div", { class: "im-cta-row" },
-        h("a", { class: "btn primary im-btn-lg", href: "/descubre" }, "¿Y si armamos tu tienda?", icon("arrow")),
-        h("a", { class: "btn im-btn-lg", href: "/studio" }, "Abrir Studio con CoDIA"),
+        h("a", { class: "btn primary im-btn-lg", href: "/descubre" }, "🎙 Crear mi tienda", icon("arrow")),
       ),
       h("div", { class: "im-hero-sub-row" },
         h("button", { class: "ghost im-btn-link", onclick: () => route("business") }, "Ir a Mi negocio", icon("arrow", "sm")),
         h("div", { class: "im-trust-line" },
-          h("span", {}, "Sin código ni comisiones ocultas"),
+          h("span", {}, "Confirmado por el banco"),
           h("span", { "aria-hidden": "true" }, "·"),
           h("span", {}, "Publicación siempre aprobada por ti"),
         ),
       ),
     ),
-    buildHeroOrbitalTelemetry(),
   );
 
   page(
@@ -581,7 +591,9 @@ async function market() {
       h("div", { class: "im-footer-note" }, "ISyMarket es un proyecto independiente; no tiene afiliación oficial con Pey ni con Banxico y no custodia fondos."),
     ),
   );
-  mountMagneticField();
+  // El campo magnético («confeti» de guiones siguiendo el cursor) se retira de la
+  // portada: el focus es la tarea, no el adorno. mountMagneticField() se conserva
+  // sin uso por si el dueño decide revivirla en otra pantalla (pedir «sí, bórrala» para eliminarla).
   cleanup.push(() => { activeFieldCleanup?.(); activeFieldCleanup = null; document.getElementById("im-bg-field")?.remove(); });
   attachScrollReveals(document.getElementById("view"));
 }
