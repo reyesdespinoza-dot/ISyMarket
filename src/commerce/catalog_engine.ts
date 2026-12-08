@@ -395,7 +395,7 @@ export function reserveOrderInventoryInTx(
     if (offer.track_inventory !== 1) continue;
 
     const idemKey = `sale:${orderId}:${offer.sku}`;
-    if (db.query("SELECT 1 FROM inventory_movements WHERE idempotency_key = ?").get(idemKey)) continue;
+    if (db.query("SELECT 1 FROM inventory_movements WHERE site_id = ? AND idempotency_key = ?").get(siteId, idemKey)) continue;
     const next = offer.stock_qty - it.qty;
     if (next < 0) throw conflict(`insufficient stock for ${offer.sku} (available ${offer.stock_qty}, requested ${it.qty})`, "OUT_OF_STOCK");
 
@@ -416,7 +416,7 @@ export function releaseOrderInventoryInTx(db: DB, siteId: string, orderId: strin
     .all(siteId, orderId) as Array<{ offer_id: string; sku: string; delta: number }>;
   for (const mv of sales) {
     const idemKey = `cancel:${orderId}:${mv.sku}`;
-    if (db.query("SELECT 1 FROM inventory_movements WHERE idempotency_key = ?").get(idemKey)) continue;
+    if (db.query("SELECT 1 FROM inventory_movements WHERE site_id = ? AND idempotency_key = ?").get(siteId, idemKey)) continue;
     const offer = db.query("SELECT stock_qty FROM merchant_offers WHERE id = ?").get(mv.offer_id) as { stock_qty: number } | null;
     if (!offer) continue;
     const restore = Math.abs(mv.delta);

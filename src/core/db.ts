@@ -600,9 +600,10 @@ CREATE TABLE IF NOT EXISTS inventory_movements (
   reason          TEXT NOT NULL CHECK (reason IN ('INITIAL','RESTOCK','SALE','REFUND','CANCEL','ADJUSTMENT')),
   ref_type        TEXT NOT NULL,
   ref_id          TEXT NOT NULL,
-  idempotency_key TEXT NOT NULL UNIQUE,
+  idempotency_key TEXT NOT NULL,
   actor           TEXT NOT NULL,
-  created_at      TEXT NOT NULL
+  created_at      TEXT NOT NULL,
+  UNIQUE (site_id, idempotency_key)
 );
 CREATE TRIGGER IF NOT EXISTS inventory_movements_no_update BEFORE UPDATE ON inventory_movements
   BEGIN SELECT RAISE(ABORT, 'inventory movements are append-only'); END;
@@ -611,17 +612,18 @@ CREATE TRIGGER IF NOT EXISTS inventory_movements_no_delete BEFORE DELETE ON inve
 CREATE TABLE IF NOT EXISTS catalog_imports (
   id              TEXT PRIMARY KEY,
   site_id         TEXT NOT NULL REFERENCES sites(id),
-  idempotency_key TEXT UNIQUE,
+  idempotency_key TEXT,
   status          TEXT NOT NULL CHECK (status IN ('PREVIEW','COMMITTED')),
   summary         TEXT NOT NULL,
   actor           TEXT NOT NULL,
-  created_at      TEXT NOT NULL
+  created_at      TEXT NOT NULL,
+  UNIQUE (site_id, idempotency_key)
 );
 CREATE TABLE IF NOT EXISTS ledger_entries (
   id                TEXT PRIMARY KEY,
   site_id           TEXT NOT NULL REFERENCES sites(id),
   provider_id       TEXT NOT NULL REFERENCES providers(id),
-  idempotency_key   TEXT NOT NULL UNIQUE,
+  idempotency_key   TEXT NOT NULL,
   kind              TEXT NOT NULL CHECK (kind IN ('ORDER_BOOKED','PAYMENT_CONFIRMED','PAYMENT_SIMULATED','COGS','EXPENSE','DISCOUNT','REFUND','INVENTORY_ADJUSTMENT','REVERSAL')),
   currency          TEXT NOT NULL DEFAULT 'MXN' CHECK (currency = 'MXN'),
   amount_cents      INTEGER NOT NULL CHECK (amount_cents > 0),
@@ -632,7 +634,8 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
   memo              TEXT NOT NULL DEFAULT '',
   actor             TEXT NOT NULL,
   occurred_at       TEXT NOT NULL,
-  created_at        TEXT NOT NULL
+  created_at        TEXT NOT NULL,
+  UNIQUE (site_id, idempotency_key)
 );
 CREATE INDEX IF NOT EXISTS ledger_entries_site ON ledger_entries(site_id, occurred_at);
 CREATE UNIQUE INDEX IF NOT EXISTS ledger_entries_one_reversal ON ledger_entries(reverses_entry_id) WHERE reverses_entry_id IS NOT NULL;
@@ -710,6 +713,7 @@ export function openDb(path = ":memory:"): DB {
   db.exec("PRAGMA busy_timeout = 5000;");
   migrate(db);
   db.exec(SCHEMA);
+  migrateTenantIdempotency(db);
   migrateAfterSchema(db);
   return db;
 }
@@ -764,6 +768,127 @@ function migrate(db: DB) {
     db.exec("ALTER TABLE api_tokens ADD COLUMN expires_at TEXT");
     // Tokens issued before expiry existed get the default lifetime from now, not "forever".
     db.query("UPDATE api_tokens SET expires_at = ? WHERE expires_at IS NULL").run(new Date(Date.now() + 30 * 86400_000).toISOString());
+  }
+}
+
+type TenantIdempotencyTable = "inventory_movements" | "catalog_imports" | "ledger_entries";
+
+function hasTenantIdempotencyConstraint(db: DB, table: TenantIdempotencyTable): boolean {
+  const indexes = db.query("SELECT name FROM pragma_index_list(?) WHERE \"unique\" = 1").all(table) as Array<{ name: string }>;
+  return indexes.some(({ name }) => {
+    const columns = db.query("SELECT name FROM pragma_index_info(?) ORDER BY seqno").all(name) as Array<{ name: string }>;
+    return columns.length === 2 && columns[0]?.name === "site_id" && columns[1]?.name === "idempotency_key";
+  });
+}
+
+/** Replace legacy global idempotency constraints while preserving rows, foreign keys and append-only triggers. */
+function migrateTenantIdempotency(db: DB) {
+  const inventory = !hasTenantIdempotencyConstraint(db, "inventory_movements");
+  const imports = !hasTenantIdempotencyConstraint(db, "catalog_imports");
+  const ledger = !hasTenantIdempotencyConstraint(db, "ledger_entries");
+  if (!inventory && !imports && !ledger) return;
+
+  // SQLite cannot drop an inline UNIQUE constraint, so legacy tables must be rebuilt atomically.
+  // Foreign-key enforcement is restored even when a copy or integrity check fails.
+  db.exec("PRAGMA foreign_keys = OFF;");
+  try {
+    db.transaction(() => {
+      if (inventory) {
+        db.exec(`
+          CREATE TABLE inventory_movements_tenant_keys (
+            id              TEXT PRIMARY KEY,
+            site_id         TEXT NOT NULL REFERENCES sites(id),
+            offer_id        TEXT NOT NULL REFERENCES merchant_offers(id),
+            sku             TEXT NOT NULL,
+            delta           INTEGER NOT NULL,
+            balance_after   INTEGER NOT NULL CHECK (balance_after >= 0),
+            reason          TEXT NOT NULL CHECK (reason IN ('INITIAL','RESTOCK','SALE','REFUND','CANCEL','ADJUSTMENT')),
+            ref_type        TEXT NOT NULL,
+            ref_id          TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            actor           TEXT NOT NULL,
+            created_at      TEXT NOT NULL,
+            UNIQUE (site_id, idempotency_key)
+          );
+          INSERT INTO inventory_movements_tenant_keys
+            (id, site_id, offer_id, sku, delta, balance_after, reason, ref_type, ref_id, idempotency_key, actor, created_at)
+            SELECT id, site_id, offer_id, sku, delta, balance_after, reason, ref_type, ref_id, idempotency_key, actor, created_at
+            FROM inventory_movements;
+          DROP TABLE inventory_movements;
+          ALTER TABLE inventory_movements_tenant_keys RENAME TO inventory_movements;
+          CREATE TRIGGER inventory_movements_no_update BEFORE UPDATE ON inventory_movements
+            BEGIN SELECT RAISE(ABORT, 'inventory movements are append-only'); END;
+          CREATE TRIGGER inventory_movements_no_delete BEFORE DELETE ON inventory_movements
+            BEGIN SELECT RAISE(ABORT, 'inventory movements are append-only'); END;
+        `);
+      }
+
+      if (imports) {
+        db.exec(`
+          CREATE TABLE catalog_imports_tenant_keys (
+            id              TEXT PRIMARY KEY,
+            site_id         TEXT NOT NULL REFERENCES sites(id),
+            idempotency_key TEXT,
+            status          TEXT NOT NULL CHECK (status IN ('PREVIEW','COMMITTED')),
+            summary         TEXT NOT NULL,
+            actor           TEXT NOT NULL,
+            created_at      TEXT NOT NULL,
+            UNIQUE (site_id, idempotency_key)
+          );
+          INSERT INTO catalog_imports_tenant_keys
+            (id, site_id, idempotency_key, status, summary, actor, created_at)
+            SELECT id, site_id, idempotency_key, status, summary, actor, created_at
+            FROM catalog_imports;
+          DROP TABLE catalog_imports;
+          ALTER TABLE catalog_imports_tenant_keys RENAME TO catalog_imports;
+        `);
+      }
+
+      if (ledger) {
+        db.exec(`
+          CREATE TABLE ledger_entries_tenant_keys (
+            id                TEXT PRIMARY KEY,
+            site_id           TEXT NOT NULL REFERENCES sites(id),
+            provider_id       TEXT NOT NULL REFERENCES providers(id),
+            idempotency_key   TEXT NOT NULL,
+            kind              TEXT NOT NULL CHECK (kind IN ('ORDER_BOOKED','PAYMENT_CONFIRMED','PAYMENT_SIMULATED','COGS','EXPENSE','DISCOUNT','REFUND','INVENTORY_ADJUSTMENT','REVERSAL')),
+            currency          TEXT NOT NULL DEFAULT 'MXN' CHECK (currency = 'MXN'),
+            amount_cents      INTEGER NOT NULL CHECK (amount_cents > 0),
+            simulated         INTEGER NOT NULL DEFAULT 0 CHECK (simulated IN (0,1)),
+            ref_type          TEXT NOT NULL,
+            ref_id            TEXT NOT NULL,
+            reverses_entry_id TEXT REFERENCES ledger_entries_tenant_keys(id),
+            memo              TEXT NOT NULL DEFAULT '',
+            actor             TEXT NOT NULL,
+            occurred_at       TEXT NOT NULL,
+            created_at        TEXT NOT NULL,
+            UNIQUE (site_id, idempotency_key)
+          );
+          INSERT INTO ledger_entries_tenant_keys
+            (id, site_id, provider_id, idempotency_key, kind, currency, amount_cents, simulated, ref_type, ref_id, reverses_entry_id, memo, actor, occurred_at, created_at)
+            SELECT id, site_id, provider_id, idempotency_key, kind, currency, amount_cents, simulated, ref_type, ref_id, reverses_entry_id, memo, actor, occurred_at, created_at
+            FROM ledger_entries;
+          DROP TABLE ledger_entries;
+          ALTER TABLE ledger_entries_tenant_keys RENAME TO ledger_entries;
+          CREATE INDEX ledger_entries_site ON ledger_entries(site_id, occurred_at);
+          CREATE UNIQUE INDEX ledger_entries_one_reversal ON ledger_entries(reverses_entry_id) WHERE reverses_entry_id IS NOT NULL;
+          CREATE TRIGGER ledger_entries_no_update BEFORE UPDATE ON ledger_entries
+            BEGIN SELECT RAISE(ABORT, 'ledger entries are append-only'); END;
+          CREATE TRIGGER ledger_entries_no_delete BEFORE DELETE ON ledger_entries
+            BEGIN SELECT RAISE(ABORT, 'ledger entries are append-only'); END;
+        `);
+      }
+
+      const violations = [
+        ...(inventory ? db.query("PRAGMA foreign_key_check(inventory_movements);").all() : []),
+        ...(imports ? db.query("PRAGMA foreign_key_check(catalog_imports);").all() : []),
+        ...(ledger ? db.query("PRAGMA foreign_key_check(ledger_entries);").all() : []),
+        ...(ledger ? db.query("PRAGMA foreign_key_check(ledger_lines);").all() : []),
+      ];
+      if (violations.length) throw new Error("tenant idempotency migration failed foreign-key validation");
+    }).immediate();
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON;");
   }
 }
 
