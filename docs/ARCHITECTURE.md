@@ -86,8 +86,8 @@ Visitante ──GET /s/<slug>/──▶ site_files con CSP `sandbox` (origen opa
           ──"Comprar"──▶ /tienda/<slug> (página propia del mercado, CSP estricta)
           ──POST /v1/public/stores/<slug>/orders──▶ orders (precios del servidor, token del comprador
                                                     sólo como hash)
-          ──POST /v1/orders/:id/pay {QR|PN|LINK}──▶ order_payments ──webhook verificado + GET pey──▶ PAID
-Caja (POS) ──POST /v1/sites/:id/pos-orders──▶ orders(channel=POS) ──push CoDi al celular del cliente
+          ──POST /v1/orders/:id/pay {QR|LINK}──▶ order_payments ──webhook verificado + GET pey──▶ PAID
+Caja (POS) ──POST /v1/sites/:id/pos-orders──▶ orders(channel=POS) ──PN autenticado al celular del cliente
 ```
 
 Estados: `sites.status` DRAFT → PUBLISHED (→ SUSPENDED); `orders.status` OPEN → PAID | CANCELLED;

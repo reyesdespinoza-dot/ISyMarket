@@ -40,6 +40,7 @@ function loadSite(db: DB, id: string) {
 }
 
 function requireOwner(db: DB, p: Principal, site: Record<string, any>) {
+  requireScope(p, "site:read");
   if (!actsForProvider(db, p, site.provider_id)) throw notFound("site not found");
 }
 
@@ -277,6 +278,7 @@ export function getSite(db: DB, p: Principal, id: string) {
 }
 
 export function listMySites(db: DB, p: Principal) {
+  requireScope(p, "site:read");
   const rows = db
     .query(
       `SELECT s.id, s.slug, json_extract(s.spec, '$.name') AS name, s.status, s.provider_id, s.build_sha256, s.built_at, s.updated_at FROM sites s

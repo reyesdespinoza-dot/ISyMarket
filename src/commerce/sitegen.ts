@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { safeRemoteImageUrl } from "../core/sanitize";
 import { invalid } from "../core/util";
 
 /*
@@ -91,19 +92,12 @@ export function validSlug(v: unknown): string {
 
 const LOCAL_MEDIA_RE = /^\/media\/med_[A-Za-z0-9_-]{8,40}\.(png|jpg|webp)$/;
 
-/** Only https/http images or server-stored /media/ uploads; data:, javascript:, protocol-relative and anything else are refused. */
+/** Only safe HTTPS images or server-stored /media/ uploads; local/private hosts and all other forms are refused. */
 export function safeImageUrl(v: unknown, field: string): string {
   const s = text(v, field, 500);
   if (!s) return "";
   if (LOCAL_MEDIA_RE.test(s)) return s;
-  let u: URL;
-  try {
-    u = new URL(s);
-  } catch {
-    throw invalid(`${field} must be an absolute https URL or /media/ upload path`);
-  }
-  if (u.protocol !== "https:" && u.protocol !== "http:") throw invalid(`${field} must be an http(s) URL`);
-  return u.toString();
+  return safeRemoteImageUrl(s, field);
 }
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -241,7 +235,7 @@ export function buildAppFiles(slug: string, spec: SiteSpec, products: ProductRow
       tokens["color-text"] = spec.palette.text;
     }
   }
-  const logoPath = spec.logo_url || "favicon.svg";
+  const logoPath = spec.logo_url ? safeImageUrl(spec.logo_url, "logo_url") : "favicon.svg";
   const sections: string[] = [];
   const files: Record<string, string> = {};
 
@@ -264,7 +258,7 @@ export function buildAppFiles(slug: string, spec: SiteSpec, products: ProductRow
       Identity: `${appId}.products`, Capability: "product_catalog", Representation: "grid", Anchor: "productos", Nav: es("Productos"),
       Content: {
         heading: es("Productos"), subheading: es("Elige y paga con CoDi desde tu banco"),
-        products: products.map((p) => {
+        products: products.map((p, i) => {
           const variantHint = p.variants?.length
             ? " · " + p.variants.map((v) => `${v.label}: ${v.options.join(" / ")}`).join(" · ")
             : "";
@@ -272,7 +266,7 @@ export function buildAppFiles(slug: string, spec: SiteSpec, products: ProductRow
           const fullDesc = `${p.description}${variantHint}${shipHint}`.trim();
           return {
             id: p.sku, name: p.name, price: p.price_cents / 100, currency: "MXN", category: p.category || "General",
-            image: p.image_url, short_description: fullDesc.slice(0, 160), description: fullDesc,
+            image: safeImageUrl(p.image_url, `products[${i}].image_url`), short_description: fullDesc.slice(0, 160), description: fullDesc,
             url: `${orderPath}?sku=${encodeURIComponent(p.sku)}`,
           };
         }),

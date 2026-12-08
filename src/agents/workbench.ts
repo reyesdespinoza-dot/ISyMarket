@@ -1418,10 +1418,16 @@ export function startSession(db: DB, p: Principal, cfg: WorkbenchConfig | undefi
 /** For tests and graceful shutdown. */
 export const sessionDone = new Map<string, Promise<void>>();
 
+function requireHumanSessionAccess(p: Principal) {
+  requireScope(p, "site:write");
+  if (p.kind !== "human" || p.agentProviderId) throw forbidden("only a person may access agent sessions");
+}
+
 function loadSession(db: DB, p: Principal, id: string) {
   const s = db.query("SELECT * FROM agent_sessions WHERE id = ?").get(id) as Record<string, any> | null;
   // Someone else's session is "not found", never "forbidden".
   if (!s || s.user_id !== p.userId || p.agentProviderId) throw notFound("session not found");
+  requireHumanSessionAccess(p);
   return s;
 }
 
@@ -1435,18 +1441,24 @@ export function getSession(db: DB, p: Principal, id: string, after = 0) {
 }
 
 export function listSessions(db: DB, p: Principal, siteId: string) {
+  if (p.agentProviderId) throw notFound("site not found");
+  requireHumanSessionAccess(p);
   const site = db.query("SELECT provider_id FROM sites WHERE id = ?").get(siteId) as { provider_id: string } | null;
-  if (!site || !actsForProvider(db, p, site.provider_id) || p.agentProviderId) throw notFound("site not found");
+  if (!site || !actsForProvider(db, p, site.provider_id)) throw notFound("site not found");
   return db.query("SELECT id, backend, model, task, status, tool_calls, result, created_at, finished_at FROM agent_sessions WHERE site_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 20").all(siteId, p.userId);
 }
 
 export function cancelSession(db: DB, p: Principal, id: string) {
-  const s = loadSession(db, p, id);
-  if (s.status !== "RUNNING") throw conflict("session is not running", "INVALID_STATE");
+  const result = db.transaction(() => {
+    const s = loadSession(db, p, id);
+    if (s.status !== "RUNNING") throw conflict("session is not running", "INVALID_STATE");
+    // Revoke now: even a backend that ignores the abort loses its tools immediately.
+    if (s.token_id) db.query("UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").run(nowIso(), s.token_id);
+    appendEvent(db, { actor: p.userId, type: "agent.session_cancel_requested", entity: "site", entityId: s.site_id, data: { session_id: id, token_id: s.token_id } });
+    return { id, cancelling: true };
+  }).immediate();
   running.get(id)?.abort();
-  // Revoke now: even a backend that ignores the abort loses its tools immediately.
-  if (s.token_id) db.query("UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").run(nowIso(), s.token_id);
-  return { id, cancelling: true };
+  return result;
 }
 
 /** At start-up: sessions left RUNNING by a previous process are closed and their tokens revoked. */
