@@ -76,7 +76,7 @@ Toda ruta `POST` marcada con ★ acepta `Idempotency-Key` (8–128 caracteres `[
 | `GET /v1/orders/:id` · `GET /v1/orders/:id/receipt` | `x-order-token` o comerciante | — | |
 | `POST /v1/orders/:id/pay` | `x-order-token` o comerciante | — | `{method: QR\|PN\|LINK, phone_number? (PN)}`; `LINK` (tarjeta) sólo en cuenta propia y con `ISYMARKET_PUBLIC_URL` https |
 | `POST /v1/orders/:id/refresh` | `x-order-token` o comerciante | — | el servidor consulta a Pey; no acepta estados del cliente |
-| `POST /v1/orders/:id/cancel` | comerciante | — | sólo pedidos OPEN sin cobro en liquidación (`AWAITING_BANK`/`CONFIRMED`) |
+| `POST /v1/orders/:id/cancel` | comerciante humano | `payment:write` | sólo pedidos OPEN sin cobro en liquidación (`AWAITING_BANK`/`CONFIRMED`) |
 | `POST /v1/dev/fixture/orders/:id/pay` | — | — | **sólo `PEY_MODE=fixture`**; 404 en otro modo |
 | `GET /s/<slug>/…` | — | — | archivos de la versión publicada, CSP `sandbox` sin `allow-same-origin` |
 | `GET /preview/<ver_id>/<spv_token>/…` | token en la ruta | — | misma CSP + `x-robots-tag: noindex`, `cache-control: no-store`; token caducado o ajeno ⇒ 404 |
@@ -92,9 +92,9 @@ herramienta publica: publicar sigue siendo `POST /v1/sites/:id/publish` de una p
 |---|---|---|---|
 | `GET /v1/agent/backends` | sí | — | motores que **tú** puedes usar: `{backends:[{id, model, operator_only}]}`; los `operator_only` sólo aparecen a handles de `ISYMARKET_OPERATOR_HANDLES` |
 | `POST /v1/sites/:id/agent-sessions` ★ | humano | `site:write` | `{backend, task 5-2000}` ⇒ `201 {id, status:"RUNNING", events}`; acuña un token de agente `site:write` ligado al proveedor (15 min) que se revoca al terminar. Una sesión activa por persona (`409 SESSION_RUNNING`); sin motores `503 WORKBENCH_DISABLED` |
-| `GET /v1/sites/:id/agent-sessions` | sí | — | últimas 20 sesiones tuyas en ese sitio |
-| `GET /v1/agent-sessions/:id?after=<seq>` | dueño | — | estado + eventos (`status`, `text`, `tool_call`, `tool_result`, `error`) posteriores a `seq` (máx. 500) |
-| `POST /v1/agent-sessions/:id/cancel` ★ | dueño | — | aborta el motor y revoca su token al momento |
+| `GET /v1/sites/:id/agent-sessions` | humano | `site:write` | últimas 20 sesiones tuyas en ese sitio |
+| `GET /v1/agent-sessions/:id?after=<seq>` | dueño humano | `site:write` | estado + eventos (`status`, `text`, `tool_call`, `tool_result`, `error`) posteriores a `seq` (máx. 500) |
+| `POST /v1/agent-sessions/:id/cancel` ★ | dueño humano | `site:write` | aborta el motor, revoca su token al momento y registra la atribución del solicitante |
 
 Motores: `fixture` (determinista, sin IA), `nim` (NVIDIA NIM, API compatible con OpenAI),
 `codex` y `claude-code` (CLI oficiales con la sesión del propio operador; **sólo operador**).

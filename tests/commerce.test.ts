@@ -119,6 +119,9 @@ test("an agent bound to the store may edit products but can never hold site:publ
   expect((await agent.call("POST", `/v1/sites/${s.siteId}/products`, { products: PRODUCTS.slice(0, 1) })).status).toBe(201);
   expect((await agent.call("POST", `/v1/sites/${s.siteId}/publish`)).status).toBe(403);
   expect((await agent.call("POST", `/v1/sites/${s.siteId}/pos-orders`, { amount_cents: 5000 })).status).toBe(403);
+  const order = await s.merchant.call("POST", `/v1/sites/${s.siteId}/pos-orders`, { amount_cents: 5000 });
+  expect((await agent.call("POST", `/v1/orders/${order.json.order.id}/cancel`)).status).toBe(403);
+  expect((await s.merchant.call("GET", `/v1/orders/${order.json.order.id}`)).json.status).toBe("OPEN");
 });
 
 test("online order: anonymous, prices from the server, token required to see it", async () => {
