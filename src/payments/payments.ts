@@ -127,16 +127,26 @@ export async function requestPayment(db: DB, cfg: PaymentsConfig, p: Principal, 
   try {
     if (method === "QR") {
       const r = await client.createQr({ amountCents: created.amount, concept, expirationS: cfg.qrExpirationS, numRef: created.numRef, bankAccountId: created.bankAccountId, metadata });
-      db.query("UPDATE payment_requests SET status = 'REQUESTED', pey_qr_id = ?, qr_string = ?, qr_image = ?, updated_at = ? WHERE id = ? AND status = 'CREATING'").run(
-        r.id,
-        r.qrString,
-        r.qrImage,
-        nowIso(),
-        created.id,
-      );
+      db.transaction(() => {
+        const saved = db.query("UPDATE payment_requests SET status = 'REQUESTED', pey_qr_id = ?, qr_string = ?, qr_image = ?, updated_at = ? WHERE id = ? AND status = 'CREATING'").run(
+          r.id,
+          r.qrString,
+          r.qrImage,
+          nowIso(),
+          created.id,
+        );
+        if (saved.changes === 1) {
+          appendEvent(db, { actor: "pey", type: "payment.request_ready", entity: "contract", entityId: contractId, data: { payment_request_id: created.id, method, pey_qr_id: r.id } });
+        }
+      }).immediate();
     } else {
       const r = await client.createPushNotification({ amountCents: created.amount, concept, expirationS: Math.max(360, cfg.qrExpirationS), numRef: created.numRef, bankAccountId: created.bankAccountId, metadata, phoneNumber: phone });
-      db.query("UPDATE payment_requests SET status = 'REQUESTED', pey_transaction_id = ?, updated_at = ? WHERE id = ? AND status = 'CREATING'").run(r.transactionId, nowIso(), created.id);
+      db.transaction(() => {
+        const saved = db.query("UPDATE payment_requests SET status = 'REQUESTED', pey_transaction_id = ?, updated_at = ? WHERE id = ? AND status = 'CREATING'").run(r.transactionId, nowIso(), created.id);
+        if (saved.changes === 1) {
+          appendEvent(db, { actor: "pey", type: "payment.request_ready", entity: "contract", entityId: contractId, data: { payment_request_id: created.id, method, pey_transaction_id: r.transactionId } });
+        }
+      }).immediate();
     }
   } catch (e) {
     const pe = e instanceof PeyError ? e : new PeyError("UNKNOWN_OUTCOME", null, null, String(e));
@@ -175,93 +185,169 @@ function anomaly(db: DB, paymentRequestId: string | null, kind: string, detail: 
 
 type Outcome = "CONFIRMED" | "EXTRA" | "PENDING" | "REJECTED" | "ALREADY";
 
+interface PaymentTransactionEvidence {
+  tx: PeyTransaction | null;
+  boundToOurQr: boolean;
+}
+
+async function inspectPaymentTransaction(
+  client: PeyClient,
+  req: Record<string, any>,
+  transactionId: string,
+  recoveredQrId?: string,
+): Promise<PaymentTransactionEvidence> {
+  const tx: PeyTransaction | null = await client.getTransaction(transactionId);
+  let boundToOurQr = true;
+  if (tx && req.method === "QR") {
+    const list = await client.listQrTransactions(recoveredQrId ?? req.pey_qr_id);
+    boundToOurQr = list.some((t) => t.id === transactionId);
+  }
+  return { tx, boundToOurQr };
+}
+
 /**
  * Ask pey itself about one transaction and apply the result. This is the only code path that can
  * mark a payment CONFIRMED.
  */
-async function verifyAndApply(db: DB, client: PeyClient, paymentRequestId: string, transactionId: string): Promise<Outcome> {
-  const req = db.query("SELECT * FROM payment_requests WHERE id = ?").get(paymentRequestId) as Record<string, any>;
-  const tx: PeyTransaction | null = await client.getTransaction(transactionId);
-  let boundToOurQr = true;
-  if (tx && req.method === "QR") {
-    const list = await client.listQrTransactions(req.pey_qr_id);
-    boundToOurQr = list.some((t) => t.id === transactionId);
+function applyPaymentTransaction(db: DB, paymentRequestId: string, transactionId: string, evidence: PaymentTransactionEvidence): Outcome {
+  const { tx, boundToOurQr } = evidence;
+  const cur = db.query("SELECT * FROM payment_requests WHERE id = ?").get(paymentRequestId) as Record<string, any>;
+  if (db.query("SELECT 1 FROM payment_transactions WHERE transaction_id = ?").get(transactionId)) return "ALREADY";
+  if (!tx) {
+    anomaly(db, paymentRequestId, "TRANSACTION_NOT_FOUND", `pey has no transaction ${transactionId} for this API key`);
+    return "REJECTED";
   }
-  return db.transaction((): Outcome => {
-    const cur = db.query("SELECT * FROM payment_requests WHERE id = ?").get(paymentRequestId) as Record<string, any>;
-    if (db.query("SELECT 1 FROM payment_transactions WHERE transaction_id = ?").get(transactionId)) return "ALREADY";
-    if (!tx) {
-      anomaly(db, paymentRequestId, "TRANSACTION_NOT_FOUND", `pey has no transaction ${transactionId} for this API key`);
-      return "REJECTED";
+  if (tx.status !== "PAID") {
+    if (["CREATING", "REQUESTED", "UNKNOWN"].includes(cur.status)) {
+      db.query("UPDATE payment_requests SET status = 'AWAITING_BANK', updated_at = ? WHERE id = ?").run(nowIso(), paymentRequestId);
+      appendEvent(db, { actor: "pey", type: "payment.awaiting_bank", entity: "contract", entityId: cur.contract_id, data: { payment_request_id: paymentRequestId, transaction_id: transactionId } });
     }
-    if (tx.status !== "PAID") {
-      if (["REQUESTED", "UNKNOWN"].includes(cur.status)) {
-        db.query("UPDATE payment_requests SET status = 'AWAITING_BANK', updated_at = ? WHERE id = ?").run(nowIso(), paymentRequestId);
-        appendEvent(db, { actor: "pey", type: "payment.awaiting_bank", entity: "contract", entityId: cur.contract_id, data: { payment_request_id: paymentRequestId, transaction_id: transactionId } });
-      }
-      return "PENDING";
-    }
-    const expectedType = cur.method === "QR" ? "API_CODI_QR" : "API_CODI_PN";
-    const paidCents = mxnToCents(tx.amountBreakdown?.base ?? tx.amount);
-    const problems: string[] = [];
-    if (tx.paymentMethod && tx.paymentMethod !== "CODI") problems.push(`paymentMethod ${tx.paymentMethod}`);
-    if (tx.payableType && tx.payableType !== expectedType) problems.push(`payableType ${tx.payableType}`);
-    if (tx.currency && tx.currency !== "MXN") problems.push(`currency ${tx.currency}`);
-    if (!boundToOurQr) problems.push("transaction is not listed under our QR");
-    if (cur.method === "PN" && cur.pey_transaction_id !== transactionId) problems.push("transaction is not our push notification");
-    if (problems.length) {
-      anomaly(db, paymentRequestId, "TRANSACTION_MISMATCH", problems.join("; "));
-      return "REJECTED";
-    }
-    const now = nowIso();
-    const hasSettlement = db.query("SELECT 1 FROM payment_transactions WHERE payment_request_id = ? AND role = 'SETTLEMENT'").get(paymentRequestId);
-    if (hasSettlement || paidCents !== cur.amount_cents) {
-      // Extra payment on a multi-pay QR, or a wrong amount: recorded, visible, never treated as a balance.
-      db.query("INSERT INTO payment_transactions (transaction_id, payment_request_id, role, amount_cents, date_paid, verified_at) VALUES (?,?,'EXTRA',?,?,?)").run(
-        transactionId,
-        paymentRequestId,
-        paidCents,
-        tx.datePaid ?? null,
-        now,
-      );
-      anomaly(db, paymentRequestId, hasSettlement ? "EXTRA_PAYMENT" : "AMOUNT_MISMATCH", `transaction ${transactionId} paid ${paidCents} centavos; contract amount ${cur.amount_cents}`);
-      return "EXTRA";
-    }
-    db.query("INSERT INTO payment_transactions (transaction_id, payment_request_id, role, amount_cents, date_paid, verified_at) VALUES (?,?,'SETTLEMENT',?,?,?)").run(
+    return "PENDING";
+  }
+  const expectedType = cur.method === "QR" ? "API_CODI_QR" : "API_CODI_PN";
+  const paidCents = mxnToCents(tx.amountBreakdown?.base ?? tx.amount);
+  const problems: string[] = [];
+  if (tx.paymentMethod && tx.paymentMethod !== "CODI") problems.push(`paymentMethod ${tx.paymentMethod}`);
+  if (tx.payableType && tx.payableType !== expectedType) problems.push(`payableType ${tx.payableType}`);
+  if (tx.currency && tx.currency !== "MXN") problems.push(`currency ${tx.currency}`);
+  if (!boundToOurQr) problems.push("transaction is not listed under our QR");
+  if (cur.method === "PN" && cur.pey_transaction_id !== transactionId) problems.push("transaction is not our push notification");
+  if (problems.length) {
+    anomaly(db, paymentRequestId, "TRANSACTION_MISMATCH", problems.join("; "));
+    return "REJECTED";
+  }
+  const now = nowIso();
+  const hasSettlement = db.query("SELECT 1 FROM payment_transactions WHERE payment_request_id = ? AND role = 'SETTLEMENT'").get(paymentRequestId);
+  if (hasSettlement || paidCents !== cur.amount_cents) {
+    // Extra payment on a multi-pay QR, or a wrong amount: recorded, visible, never treated as a balance.
+    db.query("INSERT INTO payment_transactions (transaction_id, payment_request_id, role, amount_cents, date_paid, verified_at) VALUES (?,?,'EXTRA',?,?,?)").run(
       transactionId,
       paymentRequestId,
       paidCents,
       tx.datePaid ?? null,
       now,
     );
-    db.query("UPDATE payment_requests SET status = 'CONFIRMED', updated_at = ? WHERE id = ?").run(now, paymentRequestId);
-    appendEvent(db, { actor: "pey", type: "payment.confirmed", entity: "contract", entityId: cur.contract_id, data: { payment_request_id: paymentRequestId, transaction_id: transactionId, amount_cents: paidCents, live: cur.live === 1 } });
-    const closed = db.query("UPDATE contracts SET status = 'CLOSED', updated_at = ? WHERE id = ? AND status = 'ACTIVE' AND work_status = 'ACCEPTED'").run(now, cur.contract_id);
-    if (closed.changes === 1) appendEvent(db, { actor: "system", type: "contract.closed", entity: "contract", entityId: cur.contract_id, data: { payment_request_id: paymentRequestId } });
-    return "CONFIRMED";
+    anomaly(db, paymentRequestId, hasSettlement ? "EXTRA_PAYMENT" : "AMOUNT_MISMATCH", `transaction ${transactionId} paid ${paidCents} centavos; contract amount ${cur.amount_cents}`);
+    return "EXTRA";
+  }
+  db.query("INSERT INTO payment_transactions (transaction_id, payment_request_id, role, amount_cents, date_paid, verified_at) VALUES (?,?,'SETTLEMENT',?,?,?)").run(
+    transactionId,
+    paymentRequestId,
+    paidCents,
+    tx.datePaid ?? null,
+    now,
+  );
+  db.query("UPDATE payment_requests SET status = 'CONFIRMED', updated_at = ? WHERE id = ?").run(now, paymentRequestId);
+  appendEvent(db, { actor: "pey", type: "payment.confirmed", entity: "contract", entityId: cur.contract_id, data: { payment_request_id: paymentRequestId, transaction_id: transactionId, amount_cents: paidCents, live: cur.live === 1 } });
+  const closed = db.query("UPDATE contracts SET status = 'CLOSED', updated_at = ? WHERE id = ? AND status = 'ACTIVE' AND work_status = 'ACCEPTED'").run(now, cur.contract_id);
+  if (closed.changes === 1) appendEvent(db, { actor: "system", type: "contract.closed", entity: "contract", entityId: cur.contract_id, data: { payment_request_id: paymentRequestId } });
+  return "CONFIRMED";
+}
+
+async function verifyAndApply(
+  db: DB,
+  client: PeyClient,
+  paymentRequestId: string,
+  transactionId: string,
+  opts: { recoveredQrId?: string; beforeApply?: () => void; afterApply?: (outcome: Outcome) => void } = {},
+): Promise<Outcome> {
+  const req = db.query("SELECT * FROM payment_requests WHERE id = ?").get(paymentRequestId) as Record<string, any>;
+  const evidence = await inspectPaymentTransaction(client, req, transactionId, opts.recoveredQrId);
+  return db.transaction(() => {
+    opts.beforeApply?.();
+    const outcome = applyPaymentTransaction(db, paymentRequestId, transactionId, evidence);
+    opts.afterApply?.(outcome);
+    return outcome;
   }).immediate();
 }
 
-function findRequestForEvent(db: DB, ev: Record<string, any>): string | null {
+interface PaymentReferenceRecovery {
+  method: "QR" | "PN";
+  value: string;
+  contractId: string;
+}
+
+interface PaymentEventMatch {
+  id: string;
+  recovery: PaymentReferenceRecovery | null;
+}
+
+function findRequestForEvent(db: DB, ev: Record<string, any>): PaymentEventMatch | null {
   const byQr = ev.type === "codi.qr.payment_received" && typeof ev.codiQrId === "string"
     ? (db.query("SELECT id FROM payment_requests WHERE pey_qr_id = ?").get(ev.codiQrId) as { id: string } | null)
     : null;
-  if (byQr) return byQr.id;
+  if (byQr) return { id: byQr.id, recovery: null };
   const byPn = ev.type === "codi.pn.payment_received" && typeof ev.transactionId === "string"
     ? (db.query("SELECT id FROM payment_requests WHERE pey_transaction_id = ?").get(ev.transactionId) as { id: string } | null)
     : null;
-  if (byPn) return byPn.id;
-  // A request whose create call timed out (UNKNOWN) can be adopted through our own metadata.
+  if (byPn) return { id: byPn.id, recovery: null };
+  // A resource created before a crash/timeout is adopted only through the complete metadata we issued.
   const meta = ev.metadata?.externalMetadata ?? ev.metadata ?? {};
   const rid = typeof meta.payment_request_id === "string" ? meta.payment_request_id : null;
   if (!rid) return null;
-  const r = db.query("SELECT id, status FROM payment_requests WHERE id = ?").get(rid) as { id: string; status: string } | null;
-  if (r && r.status === "UNKNOWN") {
-    if (ev.type === "codi.qr.payment_received") db.query("UPDATE payment_requests SET pey_qr_id = ? WHERE id = ? AND pey_qr_id IS NULL").run(ev.codiQrId, r.id);
-    if (ev.type === "codi.pn.payment_received") db.query("UPDATE payment_requests SET pey_transaction_id = ? WHERE id = ? AND pey_transaction_id IS NULL").run(ev.transactionId, r.id);
-    return r.id;
+  const r = db.query("SELECT id, status, method, contract_id, contract_version, terms_hash FROM payment_requests WHERE id = ?").get(rid) as
+    | { id: string; status: string; method: string; contract_id: string; contract_version: number; terms_hash: string }
+    | null;
+  if (!r || !["CREATING", "UNKNOWN"].includes(r.status)) return null;
+  if (meta.contract_id !== r.contract_id || String(meta.contract_version) !== String(r.contract_version) || meta.terms_hash !== r.terms_hash) return null;
+  if (ev.type === "codi.qr.payment_received" && r.method === "QR" && typeof ev.codiQrId === "string" && ev.codiQrId) {
+    return { id: r.id, recovery: { method: "QR", value: ev.codiQrId, contractId: r.contract_id } };
+  }
+  if (ev.type === "codi.pn.payment_received" && r.method === "PN" && typeof ev.transactionId === "string" && ev.transactionId) {
+    return { id: r.id, recovery: { method: "PN", value: ev.transactionId, contractId: r.contract_id } };
   }
   return null;
+}
+
+function recoverPaymentReferenceInTx(db: DB, paymentRequestId: string, recovery: PaymentReferenceRecovery) {
+  const saved = recovery.method === "QR"
+    ? db.query("UPDATE payment_requests SET pey_qr_id = ?, status = 'REQUESTED', updated_at = ? WHERE id = ? AND status IN ('CREATING','UNKNOWN') AND pey_qr_id IS NULL").run(recovery.value, nowIso(), paymentRequestId)
+    : db.query("UPDATE payment_requests SET pey_transaction_id = ?, status = 'REQUESTED', updated_at = ? WHERE id = ? AND status IN ('CREATING','UNKNOWN') AND pey_transaction_id IS NULL").run(recovery.value, nowIso(), paymentRequestId);
+  const current = db.query(recovery.method === "QR" ? "SELECT pey_qr_id AS provider_id FROM payment_requests WHERE id = ?" : "SELECT pey_transaction_id AS provider_id FROM payment_requests WHERE id = ?").get(paymentRequestId) as { provider_id: string | null } | null;
+  if (current?.provider_id !== recovery.value) throw new Error("payment provider reference recovery lost a concurrent update");
+  if (saved.changes === 1) {
+    appendEvent(db, { actor: "pey", type: "payment.request_recovered", entity: "contract", entityId: recovery.contractId, data: { payment_request_id: paymentRequestId, method: recovery.method, provider_reference: recovery.value } });
+  }
+}
+
+type WebhookReceiptStatus = "RECEIVED" | "PROCESSED" | "IGNORED" | "FAILED";
+
+function startWebhookReceipt(db: DB, webhookId: string, type: string, bodySha256: string, now: string): WebhookReceiptStatus {
+  return db.transaction(() => {
+    const prior = db.query("SELECT status FROM webhook_receipts WHERE webhook_id = ?").get(webhookId) as { status: WebhookReceiptStatus } | null;
+    if (prior) return prior.status;
+    db.query("INSERT INTO webhook_receipts (webhook_id, type, body_sha256, status, received_at, updated_at) VALUES (?,?,?,'RECEIVED',?,?)").run(webhookId, type, bodySha256, now, now);
+    appendEvent(db, { actor: "pey", type: "webhook.received", entity: "webhook", entityId: webhookId, data: { webhook_type: type, body_sha256: bodySha256 } });
+    return "RECEIVED";
+  }).immediate();
+}
+
+/** Must run inside the transaction that applies the webhook's associated state change. */
+function finishWebhookReceiptInTx(db: DB, webhookId: string, type: string, status: WebhookReceiptStatus, detail: string) {
+  const saved = db.query("UPDATE webhook_receipts SET status = ?, detail = ?, updated_at = ? WHERE webhook_id = ?").run(status, detail.slice(0, 500), nowIso(), webhookId);
+  if (saved.changes === 1) {
+    appendEvent(db, { actor: "pey", type: `webhook.${status.toLowerCase()}`, entity: "webhook", entityId: webhookId, data: { webhook_type: type, status } });
+  }
 }
 
 /** POST /v1/webhooks/pey. Raw body in, {status, body} out. */
@@ -286,47 +372,64 @@ export async function handlePeyWebhook(db: DB, cfg: PaymentsConfig, rawBody: str
   }
   const type = typeof ev.type === "string" ? ev.type.slice(0, 80) : "unknown";
   const now = nowIso();
-  const prior = db.query("SELECT status FROM webhook_receipts WHERE webhook_id = ?").get(id) as { status: string } | null;
-  if (prior && (prior.status === "PROCESSED" || prior.status === "IGNORED")) return { status: 200, body: { ok: true, duplicate: true } };
-  if (!prior) db.query("INSERT INTO webhook_receipts (webhook_id, type, body_sha256, status, received_at, updated_at) VALUES (?,?,?,'RECEIVED',?,?)").run(id, type, sha256Hex(rawBody), now, now);
-  const mark = (status: string, detail: string) => db.query("UPDATE webhook_receipts SET status = ?, detail = ?, updated_at = ? WHERE webhook_id = ?").run(status, detail.slice(0, 500), nowIso(), id);
+  const priorStatus = startWebhookReceipt(db, id, type, sha256Hex(rawBody), now);
+  if (priorStatus === "PROCESSED" || priorStatus === "IGNORED") return { status: 200, body: { ok: true, duplicate: true } };
+  const mark = (status: WebhookReceiptStatus, detail: string) => finishWebhookReceiptInTx(db, id, type, status, detail);
+  const markAlone = (status: WebhookReceiptStatus, detail: string) => db.transaction(() => mark(status, detail)).immediate();
 
   if (type === "bank.account.updated") {
-    const codiStatus = String(ev.codiStatus ?? "ACTIVE");
-    const nextVerified = cfg.mode === "fixture" && codiStatus === "ACTIVE" ? 1 : 0;
-    const r = db.query("UPDATE payout_accounts SET codi_status = ?, owner_verified = ?, ownership_proof = NULL, updated_at = ? WHERE pey_bank_account_id = ?")
-      .run(codiStatus, nextVerified, now, String(ev.bankAccountId ?? ""));
-    mark(r.changes ? "PROCESSED" : "IGNORED", r.changes ? "payout account updated" : "unknown bank account");
-    return { status: 200, body: { ok: true } };
+    try {
+      db.transaction(() => {
+        const bankAccountId = String(ev.bankAccountId ?? "");
+        const codiStatus = String(ev.codiStatus ?? "ACTIVE");
+        const nextVerified = cfg.mode === "fixture" && codiStatus === "ACTIVE" ? 1 : 0;
+        const account = db.query("SELECT provider_id FROM payout_accounts WHERE pey_bank_account_id = ?").get(bankAccountId) as { provider_id: string } | null;
+        const r = db
+          .query("UPDATE payout_accounts SET codi_status = ?, owner_verified = ?, ownership_proof = NULL, updated_at = ? WHERE pey_bank_account_id = ?")
+          .run(codiStatus, nextVerified, now, bankAccountId);
+        if (r.changes === 1 && account) {
+          appendEvent(db, { actor: "pey", type: "provider.payout_account_webhook_updated", entity: "provider", entityId: account.provider_id, data: { codi_status: codiStatus } });
+        }
+        mark(r.changes ? "PROCESSED" : "IGNORED", r.changes ? "payout account updated" : "unknown bank account");
+      }).immediate();
+      return { status: 200, body: { ok: true } };
+    } catch (e) {
+      markAlone("FAILED", e instanceof Error ? e.message : String(e));
+      return { status: 500, body: { error: "webhook processing failed" } };
+    }
   }
   if (type !== "codi.qr.payment_received" && type !== "codi.pn.payment_received" && type !== "payment_link.status_updated") {
-    mark("IGNORED", "event type not handled");
+    markAlone("IGNORED", "event type not handled");
     return { status: 200, body: { ok: true, ignored: true } };
   }
   // Contracts never use payment links; QR / push events may belong to a contract or to a store order.
-  const reqId = type === "payment_link.status_updated" ? null : db.transaction(() => findRequestForEvent(db, ev)).immediate();
-  if (!reqId) {
+  const match = type === "payment_link.status_updated" ? null : findRequestForEvent(db, ev);
+  if (!match) {
     try {
-      const shop = await handleCommerceEvent(db, cfg.client, ev);
+      const shop = await handleCommerceEvent(db, cfg.client, ev, (outcomes) => mark("PROCESSED", "order " + outcomes.join(",")));
       if (shop) {
-        mark("PROCESSED", "order " + shop.outcomes.join(","));
         return { status: 200, body: { ok: true, outcome: shop.outcomes.length === 1 ? shop.outcomes[0] : shop.outcomes } };
       }
     } catch (e) {
-      mark("FAILED", e instanceof Error ? e.message : String(e));
+      markAlone("FAILED", e instanceof Error ? e.message : String(e));
       return { status: 500, body: { error: "verification pending" } };
     }
-    db.transaction(() => anomaly(db, null, "UNMATCHED_PAYMENT", `${type} ${String(ev.transactionId ?? ev.paymentLinkId ?? "")} matches no payment request`)).immediate();
-    mark("PROCESSED", "unmatched");
+    db.transaction(() => {
+      anomaly(db, null, "UNMATCHED_PAYMENT", `${type} ${String(ev.transactionId ?? ev.paymentLinkId ?? "")} matches no payment request`);
+      mark("PROCESSED", "unmatched");
+    }).immediate();
     return { status: 200, body: { ok: true, matched: false } };
   }
   try {
-    const outcome = await verifyAndApply(db, cfg.client, reqId, String(ev.transactionId ?? ""));
-    mark("PROCESSED", outcome);
+    const outcome = await verifyAndApply(db, cfg.client, match.id, String(ev.transactionId ?? ""), {
+      recoveredQrId: match.recovery?.method === "QR" ? match.recovery.value : undefined,
+      beforeApply: match.recovery ? () => recoverPaymentReferenceInTx(db, match.id, match.recovery!) : undefined,
+      afterApply: (result) => mark("PROCESSED", result),
+    });
     return { status: 200, body: { ok: true, outcome } };
   } catch (e) {
     // pey could not be asked: leave the receipt retryable so a redelivery processes it.
-    mark("FAILED", e instanceof Error ? e.message : String(e));
+    markAlone("FAILED", e instanceof Error ? e.message : String(e));
     return { status: 500, body: { error: "verification pending" } };
   }
 }
