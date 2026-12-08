@@ -119,6 +119,9 @@ test("an agent bound to the store may edit products but can never hold site:publ
   expect((await agent.call("POST", `/v1/sites/${s.siteId}/products`, { products: PRODUCTS.slice(0, 1) })).status).toBe(201);
   expect((await agent.call("POST", `/v1/sites/${s.siteId}/publish`)).status).toBe(403);
   expect((await agent.call("POST", `/v1/sites/${s.siteId}/pos-orders`, { amount_cents: 5000 })).status).toBe(403);
+  const order = await s.merchant.call("POST", `/v1/sites/${s.siteId}/pos-orders`, { amount_cents: 5000 });
+  expect((await agent.call("POST", `/v1/orders/${order.json.order.id}/cancel`)).status).toBe(403);
+  expect((await s.merchant.call("GET", `/v1/orders/${order.json.order.id}`)).json.status).toBe("OPEN");
 });
 
 test("online order: anonymous, prices from the server, token required to see it", async () => {
@@ -182,6 +185,23 @@ test("CoDi QR: order -> QR to the merchant's own account -> signed webhook -> pe
   const list = await s.merchant.call("GET", `/v1/sites/${s.siteId}/orders`);
   expect(list.json[0].status).toBe("PAID");
   expect(verifyChain(env.h.db).ok).toBe(true);
+});
+
+test("online order tokens cannot send CoDi pushes, while QR checkout remains available", async () => {
+  const env = setup();
+  const s = await store(env);
+  const o = await order(env, s.slug);
+
+  const denied = await buyerCall(env, "POST", `/v1/orders/${o.id}/pay`, o.token, { method: "PN", phone_number: "5598765432" });
+  expect(denied.status).toBe(403);
+  expect(denied.json.error.code).toBe("FORBIDDEN");
+  expect(env.pey.pns.size).toBe(0);
+  expect((env.h.db.query("SELECT COUNT(*) AS n FROM order_payments WHERE order_id = ?").get(o.id) as { n: number }).n).toBe(0);
+
+  const qr = await buyerCall(env, "POST", `/v1/orders/${o.id}/pay`, o.token, { method: "QR" });
+  expect(qr.status).toBe(201);
+  expect(qr.json.payment.method).toBe("QR");
+  expect(env.pey.qrs.size).toBe(1);
 });
 
 test("order payment recovery requires the complete server metadata binding", async () => {

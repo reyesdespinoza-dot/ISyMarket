@@ -1,10 +1,11 @@
 import { requireScope, type Principal } from "../core/auth";
 import { appendEvent } from "../core/audit";
 import type { DB } from "../core/db";
-import { canonical, conflict, invalid, MarketError, newId, notFound, nowIso, sha256Hex } from "../core/util";
+import { canonical, conflict, forbidden, invalid, MarketError, newId, notFound, nowIso, sha256Hex } from "../core/util";
 import { actsForProvider } from "../market/catalog";
 import { mxnToCents, PeyError, type PeyClient, type PeyTransaction } from "../payments/pey_client";
 import type { PaymentsConfig } from "../payments/payments";
+import { resolvePayoutEligibility } from "../payments/payout_policy";
 import { publishedSnapshot } from "./sites";
 import type { ProductVariantGroup, ShippingSpec } from "./sitegen";
 import { releaseOrderInventoryInTx, reserveOrderInventoryInTx } from "./catalog_engine";
@@ -23,8 +24,9 @@ import { recordOrderBookedInTx, recordOrderCogsInTx, recordOrderPaymentInTx, rev
  GET /transaction answering PAID with the exact amount, bound to OUR QR / push / link.
 
  Online buyers have no account. Creating an order returns a one-time order token; only its hash
- is stored. Paying or viewing the order needs that token. Prices always come from the database:
- a client-sent price is never read.
+ is stored. Viewing the order and requesting QR or LINK payment needs that token; PN additionally
+ requires the authenticated merchant. Prices always come from the database: a client-sent price
+ is never read.
 */
 
 const ORDER_TOKEN_RE = /^ord_tok_[A-Za-z0-9_-]{32,}$/;
@@ -329,11 +331,14 @@ export function createPosOrder(db: DB, p: Principal, siteId: string, body: Recor
 
 export function getOrder(db: DB, id: string, who: { token?: string | null; principal?: Principal | null }) {
   const o = loadOrder(db, id);
-  if (!canSee(db, o, who)) throw notFound("order not found");
+  const role = canSee(db, o, who);
+  if (!role) throw notFound("order not found");
+  if (role === "MERCHANT") requireScope(who.principal!, "site:read");
   return publicView(db, o);
 }
 
 export function listSiteOrders(db: DB, p: Principal, siteId: string) {
+  requireScope(p, "site:read");
   const s = db.query("SELECT provider_id FROM sites WHERE id = ?").get(siteId) as { provider_id: string } | null;
   if (!s || !actsForProvider(db, p, s.provider_id)) throw notFound("site not found");
   return db.query("SELECT id, channel, total_cents, concept, status, customer_id, due_at, created_at FROM orders WHERE site_id = ? ORDER BY created_at DESC LIMIT 200").all(siteId);
@@ -344,16 +349,9 @@ function merchantRoute(db: DB, cfg: PaymentsConfig, siteId: string): { route: "O
     provider_id: string;
     operator_user_id: string;
   };
-  const owner = cfg.accountOwnerHandle ? (db.query("SELECT id FROM users WHERE handle = ?").get(cfg.accountOwnerHandle.toLowerCase()) as { id: string } | null) : null;
-  if (owner && owner.id === s.operator_user_id) return { route: "OWN_ACCOUNT" };
-  if (cfg.platformAuthorized) {
-    const acct = db.query("SELECT pey_bank_account_id, codi_status, owner_verified FROM payout_accounts WHERE provider_id = ?").get(s.provider_id) as
-      | { pey_bank_account_id: string; codi_status: string; owner_verified: number }
-      | null;
-    if (acct && acct.codi_status === "ACTIVE" && acct.owner_verified === 1) return { route: "PLATFORM_5_4", bankAccountId: acct.pey_bank_account_id };
-    throw conflict("this store has no ACTIVE, owner-verified pey account of its own", "PAYOUT_NOT_ELIGIBLE");
-  }
-  throw conflict("pey's API terms (§3.3) forbid charging in favour of third-party accounts without written authorisation; this store cannot receive CoDi payments on this server", "PAYOUT_NOT_ELIGIBLE");
+  const result = resolvePayoutEligibility(db, cfg, s.operator_user_id, s.provider_id);
+  if (!result.eligible || result.route === "NONE") throw conflict(result.reason!, "PAYOUT_NOT_ELIGIBLE");
+  return { route: result.route, ...(result.bankAccountId ? { bankAccountId: result.bankAccountId } : {}) };
 }
 
 function expireStaleOrderPayments(db: DB, orderId: string) {
@@ -396,7 +394,8 @@ export async function payOrder(db: DB, cfg: PaymentsConfig, urls: CommerceUrls, 
     const o = loadOrder(db, orderId);
     const role = canSee(db, o, who);
     if (!role) throw notFound("order not found");
-    if (role === "MERCHANT" && !who.principal?.scopes.has("payment:write")) throw new MarketError(403, "FORBIDDEN", "missing scope payment:write");
+    if (role === "MERCHANT") requireScope(who.principal!, "payment:write");
+    if (method === "PN" && role !== "MERCHANT") throw new MarketError(403, "FORBIDDEN", "PN payments require an authenticated merchant");
     if (o.status !== "OPEN") throw conflict(`order is ${o.status}`, o.status === "PAID" ? "ALREADY_PAID" : "INVALID_STATE");
     // Abono (compose FASE 2): the charge amount is chosen against the outstanding balance, never
     // against the order total. Default = everything she still owes; the server caps it there.
@@ -665,8 +664,10 @@ export async function refreshOrder(db: DB, cfg: PaymentsConfig, orderId: string,
   return getOrder(db, orderId, who);
 }
 
-/** Merchant cancels an unpaid order. A confirmed payment can never be cancelled here. */
+/** A human merchant cancels an unpaid order. A confirmed payment can never be cancelled here. */
 export function cancelOrder(db: DB, p: Principal, orderId: string) {
+  if (p.kind !== "human" || p.agentProviderId) throw forbidden("only a human merchant may cancel orders");
+  requireScope(p, "payment:write");
   return db.transaction(() => {
     const o = loadOrder(db, orderId);
     if (canSee(db, o, { principal: p }) !== "MERCHANT") throw notFound("order not found");

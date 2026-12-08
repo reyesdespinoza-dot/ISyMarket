@@ -100,6 +100,7 @@ type Role = "BUYER" | "PROVIDER";
 export function partyRole(db: DB, p: Principal, c: Record<string, unknown>): Role | null {
   if (!p.agentProviderId && c.buyer_user_id === p.userId) return "BUYER";
   if (p.agentProviderId) return p.agentProviderId === c.provider_id ? "PROVIDER" : null;
+  if (p.kind === "delegate") return null;
   const op = db.query("SELECT operator_user_id FROM providers WHERE id = ?").get(c.provider_id as string) as { operator_user_id: string };
   return op.operator_user_id === p.userId ? "PROVIDER" : null;
 }
@@ -123,13 +124,16 @@ function getContractUnchecked(db: DB, id: string) {
 
 /** Contracts are visible only to their two parties. */
 export function getContract(db: DB, p: Principal, id: string) {
+  requireScope(p, "market:read");
   const c = db.query("SELECT * FROM contracts WHERE id = ?").get(id) as Record<string, unknown> | null;
   if (!c || !partyRole(db, p, c)) throw notFound("contract not found"); // 404, not 403: do not leak existence
   return { ...getContractUnchecked(db, id), your_role: partyRole(db, p, c), events: eventsFor(db, "contract", id) };
 }
 
 export function listMyContracts(db: DB, p: Principal) {
+  requireScope(p, "market:read");
   if (p.agentProviderId) return db.query("SELECT * FROM contracts WHERE provider_id = ? ORDER BY updated_at DESC").all(p.agentProviderId);
+  if (p.kind === "delegate") return db.query("SELECT * FROM contracts WHERE buyer_user_id = ? ORDER BY updated_at DESC").all(p.userId);
   return db
     .query(
       `SELECT c.* FROM contracts c JOIN providers pr ON pr.id = c.provider_id

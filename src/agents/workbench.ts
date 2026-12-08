@@ -2,16 +2,22 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { authenticate, mintToken, requireScope, type Principal } from "../core/auth";
+import { authenticate, mintToken, refreshPrincipal, requireScope, type Principal } from "../core/auth";
 import { appendEvent } from "../core/audit";
 import type { DB } from "../core/db";
 import { conflict, forbidden, invalid, MarketError, newId, notFound, nowIso } from "../core/util";
 import { actsForProvider } from "../market/catalog";
 import { buildVersion, getSite, listSiteMedia, listVersions, setProducts, updateSite, uploadSiteMedia } from "../commerce/sites";
+import {
+  FLUX_CALL_BUDGET_MICROUSD,
+  issueAiGenerationGrantInTx,
+  releaseAiGeneration,
+  reserveAiGeneration,
+} from "../commerce/ai_generation";
 import { THEMES } from "../commerce/sitegen";
 import { getMerchantOffer, listMerchantOffers, previewCsvImport, validateOfferInput } from "../commerce/catalog_engine";
 import { accountingSummary, listLedgerEntries, reconcileSiteLedger } from "../commerce/accounting";
-import { FixtureAssetProvider, getAsset, OpenverseAssetProvider, searchAssetCandidates, WikimediaCommonsAssetProvider } from "../commerce/assets";
+import { FixtureAssetProvider, getAsset, MAX_IMAGE_BYTES, OpenverseAssetProvider, searchAssetCandidates, WikimediaCommonsAssetProvider } from "../commerce/assets";
 import { getSiteDocument, patchSiteDocument, undoRedoSiteDocument } from "../commerce/document";
 import { FRAMEWORK_REGISTRY } from "../commerce/design_engine";
 import { applyTemplateToSite, getTemplateDetails, listTemplates, previewTemplateForSite, recommendTemplates } from "../commerce/templates";
@@ -25,8 +31,8 @@ import type { DeploymentCapabilities } from "../core/capabilities";
  panel instead of a terminal.
 
  Authority stays outside the model:
-   - the session mints its own agent token (kind agent, scope site:write only, 15 min) bound to the
-     site's provider, authenticates it on every tool call and revokes it at the end;
+   - the session mints its own agent token (kind agent, site:write + separately budgeted ai:generate,
+     15 min) bound to the site's provider, authenticates it on every tool call and revokes it at the end;
    - the tools are bound to the session's site: there is no site_id argument to point elsewhere;
    - there is no publish tool, and site:publish is HUMAN_ONLY anyway: the merchant reviews the
      preview and publishes from the panel;
@@ -294,7 +300,7 @@ export const EXTENDED_WORKBENCH_TOOLS: ToolDef[] = [
   {
     name: "assets.generate_image",
     description:
-      "Generate an original editorial or product photograph using NVIDIA NIM FLUX.1-schnell, save it into this site's media library (/media/...), and display it in Studio chat with a 1-click button so the merchant can assign it to the hero banner, logo, or any product.",
+      "Generate an original editorial or product photograph using NVIDIA NIM FLUX.1-schnell under this token's site-bound ai:generate grant, save it into this site's media library (/media/...), and display it in Studio chat with a 1-click button so the merchant can assign it to the hero banner, logo, or any product.",
     parameters: obj(
       {
         prompt: { type: "string" },
@@ -314,57 +320,70 @@ export const EXTENDED_WORKBENCH_TOOLS: ToolDef[] = [
       const role = args.role === "hero" || args.role === "logo" ? args.role : "product";
       const width = Math.max(512, Math.min(1024, Number(args.width ?? (role === "hero" ? 1024 : 768)) || 768));
       const height = Math.max(512, Math.min(1024, Number(args.height ?? (role === "hero" ? 768 : 768)) || 768));
-      const res = await fetch("https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-schnell", {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${apiKey}`,
-          "content-type": "application/json",
-          accept: "application/json",
-        },
-        body: JSON.stringify({ prompt, width, height, steps: 4 }),
-        signal: AbortSignal.timeout(65_000),
-      });
-      if (!res.ok) {
-        const msg = (await res.text().catch(() => "")).slice(0, 200);
-        throw new MarketError(502, "IMAGE_GEN_FAILED", `NVIDIA NIM FLUX failed (${res.status}): ${msg}`);
-      }
-      const data = (await res.json()) as { image?: string; artifacts?: Array<{ base64?: string }> };
-      const b64 = data.artifacts?.[0]?.base64 || data.image || "";
-      if (!b64) throw new MarketError(502, "IMAGE_GEN_FAILED", "NVIDIA NIM returned no image payload");
-      const bytes = new Uint8Array(Buffer.from(b64, "base64"));
-      const isPng = bytes[0] === 0x89 && bytes[1] === 0x50;
-      const ext = isPng ? "png" : "jpg";
-      const mime = isPng ? "image/png" : "image/jpeg";
-      const title = String(args.title ?? prompt).trim().slice(0, 120) || "Imagen generada";
-      const media = uploadSiteMedia(db, p, siteId, {
-        bytes,
-        filename: `flux-${Date.now()}.${ext}`,
-        declaredMime: mime,
-        role,
-      });
-      return {
-        generated: true,
-        query: title,
-        target_sku: typeof args.sku === "string" && args.sku.trim() ? args.sku.trim() : null,
-        target_role: role,
-        candidates: [
-          {
-            candidate_id: `flux_${media.id}`,
-            source_kind: "MERCHANT_UPLOAD",
-            source_url: media.url,
-            preview_url: media.url,
-            local_media: true,
-            title,
-            alt_text: title,
-            author: "NVIDIA NIM · FLUX.1-schnell",
-            license_code: "AI_GENERATED",
-            attribution_text: "Imagen generada con FLUX.1-schnell (NVIDIA NIM)",
-            publishable: true,
-            match_kind: role === "hero" ? "HERO_AMBIENT" : "ILLUSTRATIVE",
-            rights: { decision: "ALLOWED", publishable: true, reasons: ["original AI-generated asset via NVIDIA NIM FLUX.1-schnell"] },
+      const reservation = reserveAiGeneration(db, p, siteId);
+      try {
+        const res = await fetch("https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-schnell", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${apiKey}`,
+            "content-type": "application/json",
+            accept: "application/json",
           },
-        ],
-      };
+          body: JSON.stringify({ prompt, width, height, steps: 4 }),
+          signal: AbortSignal.timeout(65_000),
+        });
+        if (!res.ok) {
+          const msg = (await res.text().catch(() => "")).slice(0, 200);
+          throw new MarketError(502, "IMAGE_GEN_FAILED", `NVIDIA NIM FLUX failed (${res.status}): ${msg}`);
+        }
+        const data = (await res.json()) as { image?: string; artifacts?: Array<{ base64?: string }> };
+        const b64 = data.artifacts?.[0]?.base64 || data.image || "";
+        if (!b64) throw new MarketError(502, "IMAGE_GEN_FAILED", "NVIDIA NIM returned no image payload");
+        const bytes = new Uint8Array(Buffer.from(b64, "base64"));
+        const isPng = bytes[0] === 0x89 && bytes[1] === 0x50;
+        const ext = isPng ? "png" : "jpg";
+        const mime = isPng ? "image/png" : "image/jpeg";
+        const title = String(args.title ?? prompt).trim().slice(0, 120) || "Imagen generada";
+        const active = refreshPrincipal(db, p);
+        requireScope(active, "ai:generate");
+        const media = uploadSiteMedia(
+          db,
+          active,
+          siteId,
+          {
+            bytes,
+            filename: `flux-${Date.now()}.${ext}`,
+            declaredMime: mime,
+            role,
+          },
+          { aiGenerationLeaseId: reservation.id },
+        );
+        return {
+          generated: true,
+          query: title,
+          target_sku: typeof args.sku === "string" && args.sku.trim() ? args.sku.trim() : null,
+          target_role: role,
+          candidates: [
+            {
+              candidate_id: `flux_${media.id}`,
+              source_kind: "MERCHANT_UPLOAD",
+              source_url: media.url,
+              preview_url: media.url,
+              local_media: true,
+              title,
+              alt_text: title,
+              author: "NVIDIA NIM · FLUX.1-schnell",
+              license_code: "AI_GENERATED",
+              attribution_text: "Imagen generada con FLUX.1-schnell (NVIDIA NIM)",
+              publishable: true,
+              match_kind: role === "hero" ? "HERO_AMBIENT" : "ILLUSTRATIVE",
+              rights: { decision: "ALLOWED", publishable: true, reasons: ["original AI-generated asset via NVIDIA NIM FLUX.1-schnell"] },
+            },
+          ],
+        };
+      } finally {
+        releaseAiGeneration(db, p, reservation);
+      }
     },
   },
   {
@@ -611,7 +630,7 @@ export const EXTENDED_WORKBENCH_TOOLS: ToolDef[] = [
       {
         goal: { type: "string", description: "What visual/commercial upgrade to orchestrate for this store." },
         build_mode: { type: "string", enum: ["editorial", "storefront", "spa", "showcase_3d"] },
-        generate_images: { type: "boolean", description: "Try NVIDIA NIM FLUX.1-schnell for up to max_flux_images briefs (default true)." },
+        generate_images: { type: "boolean", description: "Try NVIDIA NIM FLUX.1-schnell under the site-bound ai:generate grant for up to max_flux_images briefs (default true)." },
         max_flux_images: { type: "integer", description: "Max FLUX images to generate in this run (0-3, default 1)." },
         audit_rounds: { type: "integer", description: "Maximum build/audit attempts on concurrent edits (1-2, default 1)." },
       },
@@ -1337,7 +1356,14 @@ export function startSession(db: DB, p: Principal, cfg: WorkbenchConfig | undefi
   const id = newId("ags");
   const tok = db.transaction(() => {
     if (db.query("SELECT 1 FROM agent_sessions WHERE user_id = ? AND status = 'RUNNING'").get(p.userId)) throw conflict("you already have an agent session running", "SESSION_RUNNING");
-    const t = mintToken(db, p.userId, ["site:write"], site.provider_id, "workbench", { kind: "agent", ttlS: TOKEN_TTL_S });
+    const t = mintToken(db, p.userId, ["site:write", "ai:generate"], site.provider_id, "workbench", { kind: "agent", ttlS: TOKEN_TTL_S });
+    issueAiGenerationGrantInTx(db, p, siteId, t.id, {
+      maxGenerations: 3,
+      maxSpendMicrousd: 3 * FLUX_CALL_BUDGET_MICROUSD,
+      maxMediaBytes: 3 * MAX_IMAGE_BYTES,
+      maxMediaObjects: 3,
+      ttlS: TOKEN_TTL_S,
+    });
     db.query("INSERT INTO agent_sessions (id, site_id, user_id, backend, model, task, status, token_id, created_at) VALUES (?,?,?,?,?,?,'RUNNING',?,?)").run(id, siteId, p.userId, backend.id, chosenModel, task, t.id, nowIso());
     appendEvent(db, { actor: p.userId, type: "agent.session_started", entity: "site", entityId: siteId, data: { session_id: id, backend: backend.id, model: chosenModel, token_id: t.id } });
     return t;
@@ -1392,10 +1418,16 @@ export function startSession(db: DB, p: Principal, cfg: WorkbenchConfig | undefi
 /** For tests and graceful shutdown. */
 export const sessionDone = new Map<string, Promise<void>>();
 
+function requireHumanSessionAccess(p: Principal) {
+  requireScope(p, "site:write");
+  if (p.kind !== "human" || p.agentProviderId) throw forbidden("only a person may access agent sessions");
+}
+
 function loadSession(db: DB, p: Principal, id: string) {
   const s = db.query("SELECT * FROM agent_sessions WHERE id = ?").get(id) as Record<string, any> | null;
   // Someone else's session is "not found", never "forbidden".
   if (!s || s.user_id !== p.userId || p.agentProviderId) throw notFound("session not found");
+  requireHumanSessionAccess(p);
   return s;
 }
 
@@ -1409,18 +1441,24 @@ export function getSession(db: DB, p: Principal, id: string, after = 0) {
 }
 
 export function listSessions(db: DB, p: Principal, siteId: string) {
+  if (p.agentProviderId) throw notFound("site not found");
+  requireHumanSessionAccess(p);
   const site = db.query("SELECT provider_id FROM sites WHERE id = ?").get(siteId) as { provider_id: string } | null;
-  if (!site || !actsForProvider(db, p, site.provider_id) || p.agentProviderId) throw notFound("site not found");
+  if (!site || !actsForProvider(db, p, site.provider_id)) throw notFound("site not found");
   return db.query("SELECT id, backend, model, task, status, tool_calls, result, created_at, finished_at FROM agent_sessions WHERE site_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 20").all(siteId, p.userId);
 }
 
 export function cancelSession(db: DB, p: Principal, id: string) {
-  const s = loadSession(db, p, id);
-  if (s.status !== "RUNNING") throw conflict("session is not running", "INVALID_STATE");
+  const result = db.transaction(() => {
+    const s = loadSession(db, p, id);
+    if (s.status !== "RUNNING") throw conflict("session is not running", "INVALID_STATE");
+    // Revoke now: even a backend that ignores the abort loses its tools immediately.
+    if (s.token_id) db.query("UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").run(nowIso(), s.token_id);
+    appendEvent(db, { actor: p.userId, type: "agent.session_cancel_requested", entity: "site", entityId: s.site_id, data: { session_id: id, token_id: s.token_id } });
+    return { id, cancelling: true };
+  }).immediate();
   running.get(id)?.abort();
-  // Revoke now: even a backend that ignores the abort loses its tools immediately.
-  if (s.token_id) db.query("UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").run(nowIso(), s.token_id);
-  return { id, cancelling: true };
+  return result;
 }
 
 /** At start-up: sessions left RUNNING by a previous process are closed and their tokens revoked. */

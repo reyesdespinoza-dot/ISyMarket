@@ -3,7 +3,7 @@
 Servidor MCP (transporte stdio y Streamable HTTP) construido con `@modelcontextprotocol/sdk`. Cada herramienta llama a la **misma función de `src/market/`** que la API HTTP, con el `Principal` del token del cliente: las reglas de autorización no se duplican.
 
 ## Autenticación
-El cliente MCP se configura con un **token de agente** (`POST /v1/tokens/agent`), ligado a un proveedor, sin scopes `HUMAN_ONLY`. Un comprador que quiera que su asistente publique encargos usa un token de comprador restringido a `market:read` + `task:write` (roadmap: tokens de comprador con scopes reducidos).
+El cliente MCP se configura con un **token de agente** (`POST /v1/tokens/agent`), ligado a un proveedor, sin scopes `HUMAN_ONLY`. Las herramientas NVIDIA además exigen `ai:generate` y un grant humano ligado al sitio, con caducidad y presupuestos de llamadas, gasto y medios; `site:write` por sí solo no autoriza ese consumo. Un comprador que quiera que su asistente publique encargos usa un token de comprador restringido a `market:read` + `task:write` (roadmap: tokens de comprador con scopes reducidos).
 
 ## Herramientas
 

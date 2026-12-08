@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { openDb } from "../src/core/db";
 import { buildWebCsp, createApp, parseFrameAncestors } from "../src/api/server";
-import { createConverseAdapter, parseConversationalIntent } from "../src/commerce/conversation";
+import { createConverseAdapter, parseConversationalIntent, type AIProviderAdapter } from "../src/commerce/conversation";
 import { FixturePeyClient } from "../src/payments/fixture_pey";
 import type { PaymentsConfig } from "../src/payments/payments";
 
@@ -113,6 +113,44 @@ describe("Conversational Editor & CoDIA Commercial Assistant", () => {
       expect(res.blockedReason).toBe("HUMAN_AUTHORITY_REQUIRED");
       expect(res.actions).toEqual([]);
     }
+  });
+
+  test("external model requires site-write authentication while anonymous editing keeps the local parser", async () => {
+    const db = openDb(":memory:");
+    let modelCalls = 0;
+    const adapter: AIProviderAdapter = {
+      id: "gemini",
+      model: "fixture-model",
+      async interpret() {
+        modelCalls++;
+        return { reply: "Propuesta del modelo", actions: [], queryIntents: [] };
+      },
+    };
+    const app = createApp(db, { devSignup: true, webDir: WEB_DIR, converseAdapter: adapter });
+    const request = { message: "cambia el tema a azul", draft: { name: "Cafetería" } };
+
+    const anonymous = await jsonReq(app, "POST", "/v1/assistant/converse", request);
+    expect(anonymous.status).toBe(201);
+    expect(anonymous.json?.engine).toBe("local-parser");
+    expect(anonymous.json?.actions).toContainEqual(expect.objectContaining({ type: "set_accent", hex: "#1d4ed8" }));
+    expect(modelCalls).toBe(0);
+
+    const registration = await jsonReq(app, "POST", "/v1/users", { handle: "modelo-autorizado" });
+    expect(registration.status).toBe(201);
+    const humanToken = String(registration.json?.token);
+    const authorized = await jsonReq(app, "POST", "/v1/assistant/converse", request, humanToken);
+    expect(authorized.status).toBe(201);
+    expect(authorized.json?.engine).toBe("gemini");
+    expect(modelCalls).toBe(1);
+
+    const delegated = await jsonReq(app, "POST", "/v1/tokens/delegate", { scopes: ["market:read"] }, humanToken);
+    expect(delegated.status).toBe(201);
+    const denied = await jsonReq(app, "POST", "/v1/assistant/converse", request, String(delegated.json?.token));
+    expect(denied.status).toBe(403);
+    expect(denied.json?.error).toEqual(expect.objectContaining({ code: "FORBIDDEN" }));
+    expect(modelCalls).toBe(1);
+
+    db.close();
   });
 
   test("P0+P1 end-to-end: DocumentIR button token patch, fixture Pey/CoDi payment, real CoDIA sales query, and tenant isolation", async () => {
