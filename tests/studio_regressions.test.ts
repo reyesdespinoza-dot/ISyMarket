@@ -4,12 +4,19 @@ import { authenticate } from '../src/core/auth';
 import { getSite } from '../src/commerce/sites';
 import { applyOps, compileDocumentToHtml, getSiteDocument } from '../src/commerce/document';
 import { runStudioOrchestrator } from '../src/agents/orchestrator';
+import { FLUX_CALL_BUDGET_MICROUSD } from '../src/commerce/ai_generation';
+import { MAX_IMAGE_BYTES } from '../src/commerce/assets';
 
 async function store() {
   const h = harness(); const u = await h.user('audit_' + Math.random().toString(36).slice(2,8));
   const prov = await u.call('POST','/v1/providers',{kind:'HUMAN',display_name:'Audit'});
   const s = await u.call('POST','/v1/sites',{provider_id:prov.json.id,slug:'audit-'+Math.random().toString(36).slice(2,8),name:'Audit',faq:[{q:'Question',a:'Answer'}]});
   const p = authenticate(h.db,'Bearer '+u.token); const id=s.json.id;
+  const grant=await u.call('POST',`/v1/sites/${id}/ai-generation-grants`,{
+    token_id:p.tokenId,max_generations:3,max_spend_microusd:3*FLUX_CALL_BUDGET_MICROUSD,
+    max_media_bytes:3*MAX_IMAGE_BYTES,max_media_objects:3,ttl_s:600,
+  });
+  expect(grant.status).toBe(201);
   const doc=getSiteDocument(h.db,p,id).document; const site=getSite(h.db,p,id);
   const compile=(d:any,editor=false)=>compileDocumentToHtml(d,site.spec,site.products,site.order_url,editor?{editorNonce:'audit-nonce'}:{});
   return {h,u,p,id,doc,compile};

@@ -8,7 +8,7 @@ Toda ruta `POST` marcada con ★ acepta `Idempotency-Key` (8–128 caracteres `[
 | `GET /v1/health` | — | — | |
 | `POST /v1/users` | — | — | sólo si `ISYMARKET_DEV_SIGNUP=1`; devuelve un token humano |
 | `GET /v1/me` | sí | — | usuario, scopes, proveedores |
-| `POST /v1/tokens/agent` | humano | `token:write` | `{provider_id, scopes?, label?}`; rechaza scopes `HUMAN_ONLY` |
+| `POST /v1/tokens/agent` | humano | `token:write` | `{provider_id, scopes?, label?, ai_generation?}`; `ai:generate` exige `ai_generation:{site_id,max_generations,max_spend_microusd,max_media_bytes,max_media_objects,ttl_s}` y crea un grant ligado al sitio; rechaza scopes `HUMAN_ONLY` |
 | `POST /v1/providers` ★ | humano | `provider:write` | `{kind: HUMAN\|COMPUTE\|AGENT, display_name, bio?, capabilities[]}` |
 | `GET /v1/providers/:id` | — | — | |
 | `GET /v1/providers/:id/payout-account` | operador/agente del proveedor | `site:read` | metadatos privados de la cuenta de cobro |
@@ -99,10 +99,14 @@ herramienta publica: publicar sigue siendo `POST /v1/sites/:id/publish` de una p
 | Método y ruta | Auth | Scope | Notas |
 |---|---|---|---|
 | `GET /v1/agent/backends` | sí | — | motores que **tú** puedes usar: `{backends:[{id, model, operator_only}]}`; los `operator_only` sólo aparecen a handles de `ISYMARKET_OPERATOR_HANDLES` |
-| `POST /v1/sites/:id/agent-sessions` ★ | humano | `site:write` | `{backend, task 5-2000}` ⇒ `201 {id, status:"RUNNING", events}`; acuña un token de agente `site:write` ligado al proveedor (15 min) que se revoca al terminar. Una sesión activa por persona (`409 SESSION_RUNNING`); sin motores `503 WORKBENCH_DISABLED` |
+| `POST /v1/sites/:id/agent-sessions` ★ | humano | `site:write` | `{backend, task 5-2000}` ⇒ `201 {id, status:"RUNNING", events}`; acuña un token ligado al proveedor y un grant `ai:generate` de 3 llamadas/15 min; al terminar, revoca el token y el grant queda inutilizable. Una sesión activa por persona (`409 SESSION_RUNNING`); sin motores `503 WORKBENCH_DISABLED` |
+| `POST /v1/sites/:id/ai-generation-grants` | humano | `token:write` | Crea o reemplaza el grant explícito de un token propio con `{token_id,max_generations,max_spend_microusd,max_media_bytes,max_media_objects,ttl_s}`; siempre queda ligado al sitio y a la caducidad del token |
+| `POST /v1/sites/:id/ai-generation-grants/:grant_id` | humano | `token:write` | Revoca el grant; una respuesta del proveedor en curso ya no puede persistirse |
 | `GET /v1/sites/:id/agent-sessions` | humano | `site:write` | últimas 20 sesiones tuyas en ese sitio |
 | `GET /v1/agent-sessions/:id?after=<seq>` | dueño humano | `site:write` | estado + eventos (`status`, `text`, `tool_call`, `tool_result`, `error`) posteriores a `seq` (máx. 500) |
 | `POST /v1/agent-sessions/:id/cancel` ★ | dueño humano | `site:write` | aborta el motor, revoca su token al momento y registra la atribución del solicitante |
+
+Toda inserción en `site_media`, incluida una carga manual, comprueba dentro de la misma transacción los topes acumulados de objetos y bytes por usuario, sitio y servicio. Las generaciones reservan además el tamaño máximo antes de contactar NVIDIA.
 
 Motores: `fixture` (determinista, sin IA), `nim` (NVIDIA NIM, API compatible con OpenAI),
 `codex` y `claude-code` (CLI oficiales con la sesión del propio operador; **sólo operador**).
