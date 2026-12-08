@@ -555,7 +555,7 @@ export function createApp(db: DB, opts: AppOptions) {
         let role: string | undefined;
         if (ct.includes("multipart/form-data")) {
           const multipartBody = await readBodyBytes(req, MAX_MEDIA_MULTIPART_BODY_BYTES);
-          const form = await new Response(multipartBody, { headers: { "content-type": contentType } }).formData();
+          const form = await new Response(Buffer.from(multipartBody), { headers: { "content-type": contentType } }).formData();
           const f = form.get("file");
           if (!(f instanceof File)) throw invalid("multipart form must include a 'file' field");
           if (f.size > MAX_IMAGE_BYTES) throw invalid("image exceeds 5 MB limit");
