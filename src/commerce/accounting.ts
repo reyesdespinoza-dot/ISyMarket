@@ -532,9 +532,10 @@ export function accountingSummary(db: DB, p: Principal, siteId: string, opts: { 
 /** Reconcile orders & settlements against the operational ledger. */
 export function reconcileSiteLedger(db: DB, p: Principal, siteId: string) {
   loadOwnedSite(db, p, siteId);
-  const orders = db.query("SELECT id, total_cents, status FROM orders WHERE site_id = ?").all(siteId) as Array<{
+  const orders = db.query("SELECT id, total_cents, paid_cents, status FROM orders WHERE site_id = ?").all(siteId) as Array<{
     id: string;
     total_cents: number;
+    paid_cents: number;
     status: string;
   }>;
   const unbookedOrders: string[] = [];
@@ -543,7 +544,8 @@ export function reconcileSiteLedger(db: DB, p: Principal, siteId: string) {
   for (const o of orders) {
     const hasBook = db.query("SELECT 1 FROM ledger_entries WHERE site_id = ? AND ref_type = 'order' AND ref_id = ? AND kind = 'ORDER_BOOKED'").get(siteId, o.id);
     if (!hasBook) unbookedOrders.push(o.id);
-    if (o.status === "OPEN") expectedAr += o.total_cents;
+    // Abonos: an open tab that has already been paid in part only owes its balance.
+    if (o.status === "OPEN") expectedAr += o.total_cents - (o.paid_cents || 0);
     if (o.status === "PAID") {
       const hasPay = db
         .query("SELECT 1 FROM ledger_entries WHERE site_id = ? AND ref_type = 'order_payment' AND ref_id = ? AND kind IN ('PAYMENT_CONFIRMED','PAYMENT_SIMULATED')")

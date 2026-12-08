@@ -24,6 +24,7 @@ import { LocalHosting, type HostingProvider } from "../commerce/hosting";
 import { proposeSite, type SiteDraftModel } from "../commerce/assistant";
 import { availableBackends, cancelSession, getSession, listSessions, startSession, type WorkbenchConfig } from "../agents/workbench";
 import { cancelOrder, createOnlineOrder, createPosOrder, getOrder, listSiteOrders, orderReceipt, payOrder, quoteOnlineOrder, refreshOrder } from "../commerce/orders";
+import { createCustomer, getCustomer, listCustomers } from "../commerce/clientela";
 import { adjustInventory, commitCsvImport, getMerchantOffer, listMerchantOffers, previewCsvImport, upsertGlobalProduct, upsertMerchantOffer } from "../commerce/catalog_engine";
 import { accountingSummary, exportLedgerCsv, listLedgerEntries, reconcileSiteLedger, recordExpense, recordRefund, reverseEntry } from "../commerce/accounting";
 import { approveAsset, assignAssetToOffer, getAsset, listAssets, registerAsset, revokeAsset, searchAssetCandidates } from "../commerce/assets";
@@ -284,6 +285,10 @@ r("GET", "/v1/agent-sessions/:id", ({ db, principal, params, url }) => getSessio
 r("POST", "/v1/agent-sessions/:id/cancel", ({ db, principal, params }) => cancelSession(db, principal(), params[0]!));
 r("GET", "/v1/sites/:id/orders", ({ db, principal, params }) => listSiteOrders(db, principal(), params[0]!));
 r("POST", "/v1/sites/:id/pos-orders", ({ db, principal, params, body }) => createPosOrder(db, principal(), params[0]!, body), true, true);
+// ---- Mi clientela (compose FASE 1): per-store address book; balances read out of orders
+r("POST", "/v1/sites/:id/customers", ({ db, principal, params, body }) => createCustomer(db, principal(), params[0]!, body), true, true);
+r("GET", "/v1/sites/:id/customers", ({ db, principal, params }) => ({ customers: listCustomers(db, principal(), params[0]!) }));
+r("GET", "/v1/sites/:id/customers/:id", ({ db, principal, params }) => getCustomer(db, principal(), params[0]!, params[1]!));
 routes.push({ method: "GET", pattern: new RegExp(`^/v1/public/stores/${SLUG}$`), handler: ({ db, params }) => publicCatalog(db, params[0]!), auth: false });
 routes.push({ method: "POST", pattern: new RegExp(`^/v1/public/stores/${SLUG}/quote$`), handler: ({ db, params, body }) => quoteOnlineOrder(db, params[0]!, body), auth: false });
 routes.push({ method: "POST", pattern: new RegExp(`^/v1/public/stores/${SLUG}/orders$`), handler: ({ db, params, body }) => createOnlineOrder(db, params[0]!, body), auth: false });
