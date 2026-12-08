@@ -3,6 +3,7 @@
 // Compatible con el copy aprobado (sección 14 del plan); sin jerga de trámite.
 
 import { allCategoryChoices, findCategoryByText, prohibitedMatch } from "./taxonomy.js";
+import { voiceButton } from "./voz.js";
 import { BUTTON_SIZE_OPTIONS, STYLE_OPTIONS, generateSku, renderLocalPreviewHtml, slugifyStoreName } from "./facil_logic.js";
 import {
   BREATH_AFTER,
@@ -397,6 +398,11 @@ function renderQuestion() {
       onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); next(); } },
     });
     wrap.append(input);
+    const mic = voiceButton(input);
+    if (mic) {
+      wrap.append(mic);
+      wrap.append(h("p", { class: "dz-voice-hint meta" }, "¿Prefieres decirlo? Toca «Hablar» y cuéntalo."));
+    }
     wrap.append(h("div", { id: "dz-suggestions" }));
     if (state.qError) wrap.append(h("p", { class: "dz-qerror" }, state.qError));
   } else if (q.kind === "name") {
