@@ -255,6 +255,7 @@ CREATE TABLE IF NOT EXISTS payout_accounts (
   clabe_last4         TEXT NOT NULL,
   codi_status         TEXT NOT NULL CHECK (codi_status IN ('PENDING','PROCESSING','ACTIVE','ERROR')),
   owner_verified      INTEGER NOT NULL DEFAULT 0 CHECK (owner_verified IN (0,1)),
+  ownership_proof     TEXT,
   updated_at          TEXT NOT NULL
 );
 
@@ -726,6 +727,12 @@ function migrate(db: DB) {
   const grantCols = (db.query("SELECT name FROM pragma_table_info('execution_grants')").all() as Array<{ name: string }>).map((c) => c.name);
   // Grants from before the terms_hash binding get '' and therefore never match: fail closed.
   if (grantCols.length && !grantCols.includes("terms_hash")) db.exec("ALTER TABLE execution_grants ADD COLUMN terms_hash TEXT NOT NULL DEFAULT ''");
+  const payoutCols = (db.query("SELECT name FROM pragma_table_info('payout_accounts')").all() as Array<{ name: string }>).map((c) => c.name);
+  if (payoutCols.length && !payoutCols.includes("ownership_proof")) {
+    db.exec("ALTER TABLE payout_accounts ADD COLUMN ownership_proof TEXT");
+    // ACTIVE was previously mistaken for ownership. Legacy flags have no KYC-bound proof.
+    db.exec("UPDATE payout_accounts SET owner_verified = 0");
+  }
   const siteCols = (db.query("SELECT name FROM pragma_table_info('sites')").all() as Array<{ name: string }>).map((c) => c.name);
   if (siteCols.length && !siteCols.includes("published_version_id")) db.exec("ALTER TABLE sites ADD COLUMN published_version_id TEXT REFERENCES site_versions(id)");
   const orderCols = (db.query("SELECT name FROM pragma_table_info('orders')").all() as Array<{ name: string }>).map((c) => c.name);

@@ -85,7 +85,15 @@ export class FixturePeyClient implements PeyClient {
   async registerBankAccount(i: RegisterBankAccountInput): Promise<PeyBankAccount> {
     this.maybeFail();
     if (!isValidClabe(i.clabe)) throw new PeyError("REJECTED", 400, "INVALID_CLABE", "clabe is not valid");
-    const acct: PeyBankAccount = { id: this.id("fxba"), codiStatus: "PENDING" };
+    const acct: PeyBankAccount = {
+      id: this.id("fxba"),
+      alias: i.alias,
+      name: i.name,
+      clabe: i.clabe,
+      entity: i.entity,
+      ...(i.taxId ? { taxId: i.taxId } : {}),
+      codiStatus: "PENDING",
+    };
     this.bankAccounts.set(acct.id, acct);
     return acct;
   }
