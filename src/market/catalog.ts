@@ -43,6 +43,7 @@ export function getProvider(db: DB, id: string) {
 /** True when the principal may act for this provider: its human operator, or an agent token bound to it. */
 export function actsForProvider(db: DB, p: Principal, providerId: string): boolean {
   if (p.agentProviderId) return p.agentProviderId === providerId;
+  if (p.kind === "delegate") return false;
   const r = db.query("SELECT operator_user_id FROM providers WHERE id = ?").get(providerId) as { operator_user_id: string } | null;
   return !!r && r.operator_user_id === p.userId;
 }

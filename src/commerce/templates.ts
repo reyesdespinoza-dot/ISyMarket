@@ -658,6 +658,7 @@ export function previewTemplateForSite(
 ) {
   let override: { spec: SiteSpec; products: ProductRow[]; orderPath: string } | undefined;
   if (siteId && p) {
+    requireScope(p, "site:read");
     const s = db.query("SELECT * FROM sites WHERE id = ?").get(siteId) as Record<string, any> | null;
     if (!s || !actsForProvider(db, p, s.provider_id)) throw notFound("site not found");
     const spec = JSON.parse(s.spec) as SiteSpec;

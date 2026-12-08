@@ -1400,6 +1400,7 @@ function loadSession(db: DB, p: Principal, id: string) {
 }
 
 export function getSession(db: DB, p: Principal, id: string, after = 0) {
+  requireScope(p, "site:read");
   const s = loadSession(db, p, id);
   const events = (db.query("SELECT seq, kind, data, at FROM agent_events WHERE session_id = ? AND seq > ? ORDER BY seq LIMIT 500").all(id, Math.max(0, after | 0)) as Array<Record<string, any>>).map(
     (e) => ({ ...e, data: JSON.parse(e.data) }),
@@ -1409,12 +1410,14 @@ export function getSession(db: DB, p: Principal, id: string, after = 0) {
 }
 
 export function listSessions(db: DB, p: Principal, siteId: string) {
+  requireScope(p, "site:read");
   const site = db.query("SELECT provider_id FROM sites WHERE id = ?").get(siteId) as { provider_id: string } | null;
   if (!site || !actsForProvider(db, p, site.provider_id) || p.agentProviderId) throw notFound("site not found");
   return db.query("SELECT id, backend, model, task, status, tool_calls, result, created_at, finished_at FROM agent_sessions WHERE site_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 20").all(siteId, p.userId);
 }
 
 export function cancelSession(db: DB, p: Principal, id: string) {
+  requireScope(p, "site:write");
   const s = loadSession(db, p, id);
   if (s.status !== "RUNNING") throw conflict("session is not running", "INVALID_STATE");
   running.get(id)?.abort();

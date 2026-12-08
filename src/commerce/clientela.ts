@@ -27,6 +27,7 @@ function cleanField(value: unknown, max: number): string {
 
 /** Same tenant rule as orders: the caller must operate the provider that owns the store. */
 function loadOwnedStore(db: DB, p: Principal, siteId: string) {
+  requireScope(p, "site:read");
   const s = db.query("SELECT id, provider_id FROM sites WHERE id = ?").get(siteId) as { id: string; provider_id: string } | null;
   if (!s || !actsForProvider(db, p, s.provider_id)) throw notFound("site not found");
   return s;

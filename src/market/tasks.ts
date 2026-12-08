@@ -93,11 +93,13 @@ export function submitBid(db: DB, p: Principal, taskId: string, body: Record<str
 
 /** The buyer sees every bid; a provider sees only its own. */
 export function listBids(db: DB, p: Principal, taskId: string) {
+  requireScope(p, "market:read");
   const task = db.query("SELECT buyer_user_id FROM tasks WHERE id = ?").get(taskId) as { buyer_user_id: string } | null;
   if (!task) throw notFound("task not found");
   const sql = `SELECT b.*, pr.kind AS provider_kind, pr.display_name AS provider_name FROM bids b JOIN providers pr ON pr.id = b.provider_id WHERE b.task_id = ?`;
   if (task.buyer_user_id === p.userId && !p.agentProviderId) return db.query(sql + " ORDER BY b.created_at").all(taskId);
   if (p.agentProviderId) return db.query(sql + " AND b.provider_id = ?").all(taskId, p.agentProviderId);
+  if (p.kind === "delegate") return [];
   return db.query(sql + " AND pr.operator_user_id = ?").all(taskId, p.userId);
 }
 

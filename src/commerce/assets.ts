@@ -426,6 +426,7 @@ export function validateImageBinary(bytes: Uint8Array, declaredMime?: string): {
 // ---- 4. AssetRegistry (DB-backed, tenant-scoped, revocation-safe)
 
 function loadOwnedSite(db: DB, p: Principal, siteId: string) {
+  requireScope(p, "site:read");
   const s = db.query("SELECT id, provider_id, slug FROM sites WHERE id = ?").get(siteId) as
     | { id: string; provider_id: string; slug: string }
     | null;

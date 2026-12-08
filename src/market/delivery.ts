@@ -99,6 +99,7 @@ export function decideDelivery(db: DB, p: Principal, deliveryId: string, body: R
 
 /** Parties can read the deliverable content; it is returned as data, flagged untrusted. */
 export function getDeliveryContent(db: DB, p: Principal, deliveryId: string) {
+  requireScope(p, "market:read");
   const d = db.query("SELECT * FROM deliveries WHERE id = ?").get(deliveryId) as Record<string, unknown> | null;
   if (!d) throw notFound("delivery not found");
   const c = db.query("SELECT * FROM contracts WHERE id = ?").get(d.contract_id as string) as Record<string, unknown>;

@@ -62,6 +62,7 @@ export function applyBps(amountCents: number, bps: number): number {
 }
 
 function loadOwnedSite(db: DB, p: Principal, siteId: string) {
+  requireScope(p, "site:read");
   const s = db.query("SELECT id, provider_id, slug FROM sites WHERE id = ?").get(siteId) as
     | { id: string; provider_id: string; slug: string }
     | null;
