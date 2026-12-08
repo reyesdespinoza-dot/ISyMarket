@@ -119,7 +119,7 @@ test("authorized generation persists one accounted image while ordinary uploads 
       fetchImpl: (async () => {
         providerCalls++;
         return Response.json({ artifacts: [{ base64: FLUX_BASE64 }] });
-      }) as typeof fetch,
+      }) as unknown as typeof fetch,
     });
     expect(providerCalls).toBe(1);
     expect((s.h.db.query("SELECT count(*) AS n FROM ai_generation_media").get() as { n: number }).n).toBe(1);
@@ -131,7 +131,7 @@ test("authorized generation persists one accounted image while ordinary uploads 
       fetchImpl: (async () => {
         providerCalls++;
         return Response.json({ artifacts: [{ base64: FLUX_BASE64 }] });
-      }) as typeof fetch,
+      }) as unknown as typeof fetch,
     });
     expect(providerCalls).toBe(1);
 
