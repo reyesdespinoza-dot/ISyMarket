@@ -579,7 +579,6 @@ async function orderPage(id) {
       } else if (config.payments_mode === "off") {
         parts.push(h("div", { class: "notice notice-info" }, icon("alert"), h("div", {}, h("b", {}, "Los cobros con CoDi no están activos."), " Este pedido quedó registrado, pero no se puede cobrar desde aquí.")));
       } else {
-        const phone = h("input", { inputmode: "numeric", maxlength: "10", placeholder: "10 dígitos", autocomplete: "tel", id: "codi-phone" });
         const withPayment = (button, fn) => {
           button.addEventListener("click", safe(async (e) => {
             const btn = e.currentTarget;
@@ -598,14 +597,8 @@ async function orderPage(id) {
           return button;
         };
         const qr = withPayment(h("button", { type: "button", class: "choice choice-on" }, icon("qr"), h("span", { class: "choice-text" }, h("span", { class: "choice-title" }, "Pagar con CoDi"), h("span", { class: "choice-desc" }, "Muestra un código QR para escanear con tu app del banco"))), () => api("POST", `/v1/orders/${encodeURIComponent(id)}/pay`, { method: "QR" }, id));
-        const pnBtn = withPayment(h("button", { type: "button", "aria-label": "Enviar cobro CoDi a mi celular" }, "Enviar cobro"), () => {
-          const value = phone.value.trim();
-          if (!/^\d{10}$/.test(value)) { fieldError(phone, "Escribe un celular de exactamente 10 dígitos.", "codi-phone-error"); phone.focus(); const bad = new Error("Corrige el celular para continuar."); bad.silent = true; throw bad; }
-          clearFieldError(phone, "codi-phone-error");
-          return api("POST", `/v1/orders/${encodeURIComponent(id)}/pay`, { method: "PN", phone_number: value }, id);
-        });
         const link = withPayment(h("button", { type: "button", class: "choice" }, icon("card"), h("span", { class: "choice-text" }, h("span", { class: "choice-title" }, "Pagar con tarjeta"), h("span", { class: "choice-desc" }, "Se abre el sitio seguro de pey"))), async () => { await api("POST", `/v1/orders/${encodeURIComponent(id)}/pay`, { method: "LINK" }, id); });
-        parts.push(h("div", { class: "pay-choices" }, qr, h("div", { class: "choice-field" }, icon("phone"), h("div", { class: "choice-text" }, h("label", { for: "codi-phone" }, "Cobro CoDi a mi celular"), h("span", { class: "choice-desc" }, "Te llega una solicitud de cobro a tu app del banco."), h("div", { class: "pn" }, phone, pnBtn))), link));
+        parts.push(h("div", { class: "pay-choices" }, qr, link));
       }
     } else {
       const expiry = expiryText(p.expires_at);

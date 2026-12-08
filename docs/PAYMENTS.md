@@ -47,8 +47,10 @@ Las mismas reglas, aplicadas a `orders`/`order_payments` (`src/commerce/orders.t
   envía precios.
 - Ruta de cobro: `payoutRoute` sobre el **dueño de la tienda**. Si no es el titular de la cuenta Pey
   (`PEY_ACCOUNT_OWNER_HANDLE`) ni tiene ruta §5.4 autorizada, no hay cobro (`409 PAYOUT_NOT_ELIGIBLE`).
-- Métodos: `QR` (`POST /codi/qr`), `PN` (`POST /codi/pn`, caja: push al celular del cliente) y `LINK`
-  (tarjeta: `POST /payment-link/create`, sólo `OWN_ACCOUNT` y con URL pública https).
+- Métodos públicos: `QR` (`POST /codi/qr`) y `LINK` (tarjeta: `POST /payment-link/create`, sólo
+  `OWN_ACCOUNT` y con URL pública https). `PN` (`POST /codi/pn`) requiere un comerciante autenticado
+  con `payment:write` y se usa desde caja para enviar el push al celular del cliente; el token anónimo
+  de un pedido no autoriza contactar un número.
 - Pagado sólo con webhook firmado + `GET /transaction/{id}` `PAID` con importe exacto + (QR)
   transacción listada en `GET /transaction/codi/qr/{IDC}` o (LINK) `GET /payment-link/{id}` coherente.
   Webhook falso, importe distinto o segundo pago ⇒ nunca `PAID` (`tests/commerce.test.ts`).

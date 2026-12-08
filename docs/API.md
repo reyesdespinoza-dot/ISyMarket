@@ -78,7 +78,7 @@ las comprobaciones de lectura para conservar el flujo de los agentes que editan 
 | `GET /v1/public/stores/:slug` | — | — | catálogo público (precios del servidor) |
 | `POST /v1/public/stores/:slug/orders` | — | — | pedido en línea anónimo ⇒ `order_token` (sólo su hash se guarda); con límite por IP |
 | `GET /v1/orders/:id` · `GET /v1/orders/:id/receipt` | `x-order-token` o comerciante | `—` / `site:read` | el token de pedido conserva acceso sólo a su pedido |
-| `POST /v1/orders/:id/pay` | `x-order-token` o comerciante | — | `{method: QR\|PN\|LINK, phone_number? (PN)}`; `LINK` (tarjeta) sólo en cuenta propia y con `ISYMARKET_PUBLIC_URL` https |
+| `POST /v1/orders/:id/pay` | `x-order-token` o comerciante | — | Token de pedido: `{method: QR\|LINK}`. Un comerciante autenticado con `payment:write` también puede usar `PN` con `phone_number`; `LINK` (tarjeta) sólo en cuenta propia y con `ISYMARKET_PUBLIC_URL` https |
 | `POST /v1/orders/:id/refresh` | `x-order-token` o comerciante | — | el servidor consulta a Pey; no acepta estados del cliente |
 | `POST /v1/orders/:id/cancel` | comerciante | `site:write` | sólo pedidos OPEN sin cobro en liquidación (`AWAITING_BANK`/`CONFIRMED`) |
 | `GET /v1/sites/:id/customers` · `GET /v1/sites/:id/customers/:id` | comerciante | `site:read` | clientela, notas y saldos derivados |
