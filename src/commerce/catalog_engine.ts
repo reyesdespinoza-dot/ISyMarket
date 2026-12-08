@@ -370,10 +370,77 @@ export function adjustInventory(
 }
 
 /**
- * Called inside createOnlineOrder / createPosOrder transaction.
- * For any SKU tracked in merchant_offers (track_inventory = 1), atomically deducts stock with
- * idempotency key `sale:${orderId}:${sku}` and rejects with 409 OUT_OF_STOCK if insufficient.
- * Also returns known unit costs (for COGS recording; null means unknown cost).
+ * Hold tracked stock for an anonymous ONLINE checkout without recording a SALE. The parent uses
+ * an immediate transaction, so competing holds cannot both claim the same available units.
+ */
+export function reserveOnlineOrderInventoryInTx(
+  db: DB,
+  siteId: string,
+  orderId: string,
+  items: Array<{ sku: string; qty: number }>,
+  expiresAt: string,
+  actor: string,
+): Array<{ sku: string; qty: number; cost_cents: number | null }> {
+  const now = nowIso();
+  const quantities = new Map<string, number>();
+  for (const it of items) quantities.set(it.sku, (quantities.get(it.sku) ?? 0) + it.qty);
+
+  const costInfo: Array<{ sku: string; qty: number; cost_cents: number | null }> = [];
+  for (const [sku, qty] of quantities) {
+    const offer = db
+      .query("SELECT id, sku, track_inventory, stock_qty, cost_cents FROM merchant_offers WHERE site_id = ? AND sku = ?")
+      .get(siteId, sku) as { id: string; sku: string; track_inventory: number; stock_qty: number; cost_cents: number | null } | null;
+    costInfo.push({ sku, qty, cost_cents: offer?.cost_cents ?? null });
+    if (!offer || offer.track_inventory !== 1) continue;
+
+    const next = offer.stock_qty - qty;
+    if (next < 0) throw conflict(`insufficient stock for ${offer.sku} (available ${offer.stock_qty}, requested ${qty})`, "OUT_OF_STOCK");
+    db.query("UPDATE merchant_offers SET stock_qty = ?, updated_at = ? WHERE id = ?").run(next, now, offer.id);
+    db.query(
+      `INSERT INTO order_inventory_reservations (order_id, site_id, offer_id, sku, qty, status, expires_at, actor, created_at, updated_at)
+       VALUES (?,?,?,?,?,'HELD',?,?,?,?)`,
+    ).run(orderId, siteId, offer.id, offer.sku, qty, expiresAt, actor, now, now);
+  }
+  return costInfo;
+}
+
+/** Keep a live ONLINE hold aligned with the payment intent's bounded expiry. */
+export function extendOnlineOrderReservationInTx(db: DB, orderId: string, expiresAt: string) {
+  const now = nowIso();
+  db.query("UPDATE order_inventory_reservations SET expires_at = ?, updated_at = ? WHERE order_id = ? AND status = 'HELD'").run(expiresAt, now, orderId);
+}
+
+/** Commit an ONLINE hold as append-only SALE movements after pey payment verification. */
+export function commitOnlineOrderInventoryInTx(db: DB, orderId: string, actor: string) {
+  const now = nowIso();
+  const held = db
+    .query(
+      `SELECT r.offer_id, r.site_id, r.sku, r.qty, o.stock_qty
+       FROM order_inventory_reservations r JOIN merchant_offers o ON o.id = r.offer_id
+       WHERE r.order_id = ? AND r.status = 'HELD'`,
+    )
+    .all(orderId) as Array<{ offer_id: string; site_id: string; sku: string; qty: number; stock_qty: number }>;
+  for (const r of held) {
+    const idemKey = `sale:${orderId}:${r.sku}`;
+    if (!db.query("SELECT 1 FROM inventory_movements WHERE site_id = ? AND idempotency_key = ?").get(r.site_id, idemKey)) {
+      db.query(
+        `INSERT INTO inventory_movements (id, site_id, offer_id, sku, delta, balance_after, reason, ref_type, ref_id, idempotency_key, actor, created_at)
+         VALUES (?,?,?,?,?,?, 'SALE', 'order', ?, ?, ?, ?)`,
+      ).run(newId("inv"), r.site_id, r.offer_id, r.sku, -r.qty, r.stock_qty, orderId, idemKey, actor, now);
+    }
+    db.query("UPDATE order_inventory_reservations SET status = 'COMMITTED', updated_at = ? WHERE order_id = ? AND offer_id = ? AND status = 'HELD'").run(
+      now,
+      orderId,
+      r.offer_id,
+    );
+  }
+  return held.length;
+}
+
+/**
+ * Called for merchant-accepted POS orders.
+ * For any tracked SKU, atomically deducts stock as a SALE and rejects if insufficient.
+ * Also returns known unit costs (for immediate COGS recording; null means unknown cost).
  */
 export function reserveOrderInventoryInTx(
   db: DB,
@@ -409,9 +476,27 @@ export function reserveOrderInventoryInTx(
   return costInfo;
 }
 
-/** Restore reserved inventory when an OPEN order is cancelled (never called for PAID orders). */
+/** Restore a HELD online reservation or a merchant-accepted SALE when an OPEN order closes unpaid. */
 export function releaseOrderInventoryInTx(db: DB, siteId: string, orderId: string, actor: string) {
   const now = nowIso();
+  const held = db
+    .query(
+      `SELECT r.offer_id, r.sku, r.qty, o.stock_qty
+       FROM order_inventory_reservations r JOIN merchant_offers o ON o.id = r.offer_id
+       WHERE r.site_id = ? AND r.order_id = ? AND r.status = 'HELD'`,
+    )
+    .all(siteId, orderId) as Array<{ offer_id: string; sku: string; qty: number; stock_qty: number }>;
+  for (const r of held) {
+    db.query("UPDATE merchant_offers SET stock_qty = ?, updated_at = ? WHERE id = ?").run(r.stock_qty + r.qty, now, r.offer_id);
+    db.query("UPDATE order_inventory_reservations SET status = 'RELEASED', updated_at = ? WHERE order_id = ? AND offer_id = ? AND status = 'HELD'").run(
+      now,
+      orderId,
+      r.offer_id,
+    );
+  }
+
+  // Legacy ONLINE orders and POS orders were booked directly as SALE and need a compensating
+  // movement. New ONLINE holds have no SALE until payment, so they stop after the branch above.
   const sales = db
     .query("SELECT offer_id, sku, delta FROM inventory_movements WHERE site_id = ? AND ref_type = 'order' AND ref_id = ? AND reason = 'SALE'")
     .all(siteId, orderId) as Array<{ offer_id: string; sku: string; delta: number }>;

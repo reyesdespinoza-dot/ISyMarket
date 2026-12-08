@@ -8,7 +8,13 @@ import type { PaymentsConfig } from "../payments/payments";
 import { resolvePayoutEligibility } from "../payments/payout_policy";
 import { publishedSnapshot } from "./sites";
 import type { ProductVariantGroup, ShippingSpec } from "./sitegen";
-import { releaseOrderInventoryInTx, reserveOrderInventoryInTx } from "./catalog_engine";
+import {
+  commitOnlineOrderInventoryInTx,
+  extendOnlineOrderReservationInTx,
+  releaseOrderInventoryInTx,
+  reserveOnlineOrderInventoryInTx,
+  reserveOrderInventoryInTx,
+} from "./catalog_engine";
 import { recordOrderBookedInTx, recordOrderCogsInTx, recordOrderPaymentInTx, reverseOrderEntriesInTx } from "./accounting";
 
 /*
@@ -33,6 +39,7 @@ const ORDER_TOKEN_RE = /^ord_tok_[A-Za-z0-9_-]{32,}$/;
 export const MAX_ITEMS = 30;
 export const MAX_QTY = 99;
 export const MAX_ORDER_CENTS = 5_000_000; // 50,000 MXN per order (operator ceiling, not a pey rule)
+export const ONLINE_ORDER_RESERVATION_TTL_MS = 15 * 60_000;
 
 function newOrderToken() {
   return "ord_tok_" + Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("base64url");
@@ -81,6 +88,7 @@ function publicView(db: DB, o: Record<string, any>) {
     concept: o.concept,
     customer_id: o.customer_id ?? null,
     due_at: o.due_at ?? null,
+    reservation_expires_at: o.reservation_expires_at ?? null,
     status: o.status,
     created_at: o.created_at,
     payment: pay ? { ...pay, live: pay.live === 1, settlement: tx } : null,
@@ -253,6 +261,9 @@ export function quoteOnlineOrder(db: DB, slug: string, body: Record<string, unkn
 /** Anonymous online order from the store page. Always prices against the live published snapshot. Returns the order token ONCE. */
 export function createOnlineOrder(db: DB, slug: string, body: Record<string, unknown>) {
   const token = newOrderToken();
+  const site = siteForOrders(db, slug);
+  // Persist cleanup independently, even when the incoming checkout later fails validation.
+  db.transaction(() => expireStaleOnlineOrdersInTx(db, site.id)).immediate();
   return db.transaction(() => {
     const s = siteForOrders(db, slug);
     const snap = publishedSnapshot(db, s.id, s.published_version_id);
@@ -271,14 +282,29 @@ export function createOnlineOrder(db: DB, slug: string, body: Record<string, unk
     if (open >= 500) throw new MarketError(429, "STORE_BUSY", "too many open orders for this store; try again later");
     const id = newId("ord");
     const now = nowIso();
-    const costInfo = reserveOrderInventoryInTx(db, s.id, id, items, "public");
+    const reservationExpiresAt = new Date(Date.now() + ONLINE_ORDER_RESERVATION_TTL_MS).toISOString();
     db.query(
-      `INSERT INTO orders (id, site_id, site_version_id, channel, currency, items, subtotal_cents, discount_cents, tax_cents, shipping_cents, delivery, total_cents, concept, note, access_hash, status, created_by, created_at, updated_at)
-       VALUES (?,?,?,'ONLINE','MXN',?,?,0,?,?,?,?,?,?,?,'OPEN',NULL,?,?)`,
-    ).run(id, s.id, snap.versionId, JSON.stringify(items), subtotal, taxCents, shipping_cents, JSON.stringify(delivery), total, `${snap.spec.name}`.slice(0, 30), cleanNote(body.note), sha256Hex("isymarket-order:" + token), now, now);
-    recordOrderBookedInTx(db, s.id, s.provider_id, id, total, taxCents, "public");
-    recordOrderCogsInTx(db, s.id, s.provider_id, id, costInfo, "public");
-    appendEvent(db, { actor: "public", type: "order.created", entity: "order", entityId: id, data: { site_id: s.id, site_version_id: snap.versionId, channel: "ONLINE", subtotal_cents: subtotal, tax_cents: taxCents, shipping_cents, total_cents: total } });
+      `INSERT INTO orders (id, site_id, site_version_id, channel, currency, items, subtotal_cents, discount_cents, tax_cents, shipping_cents, delivery, total_cents, concept, note, access_hash, status, created_by, reservation_expires_at, inventory_costs, created_at, updated_at)
+       VALUES (?,?,?,'ONLINE','MXN',?,?,0,?,?,?,?,?,?,?,'OPEN',NULL,?,'[]',?,?)`,
+    ).run(id, s.id, snap.versionId, JSON.stringify(items), subtotal, taxCents, shipping_cents, JSON.stringify(delivery), total, `${snap.spec.name}`.slice(0, 30), cleanNote(body.note), sha256Hex("isymarket-order:" + token), reservationExpiresAt, now, now);
+    const costInfo = reserveOnlineOrderInventoryInTx(db, s.id, id, items, reservationExpiresAt, "public");
+    db.query("UPDATE orders SET inventory_costs = ? WHERE id = ?").run(JSON.stringify(costInfo), id);
+    appendEvent(db, {
+      actor: "public",
+      type: "order.created",
+      entity: "order",
+      entityId: id,
+      data: {
+        site_id: s.id,
+        site_version_id: snap.versionId,
+        channel: "ONLINE",
+        subtotal_cents: subtotal,
+        tax_cents: taxCents,
+        shipping_cents,
+        total_cents: total,
+        reservation_expires_at: reservationExpiresAt,
+      },
+    });
     return { order: publicView(db, loadOrder(db, id)), order_token: token };
   }).immediate();
 }
@@ -290,6 +316,7 @@ export function createPosOrder(db: DB, p: Principal, siteId: string, body: Recor
   return db.transaction(() => {
     const s = db.query("SELECT id, slug, provider_id, status, spec, published_version_id FROM sites WHERE id = ?").get(siteId) as Record<string, any> | null;
     if (!s || !actsForProvider(db, p, s.provider_id)) throw notFound("site not found");
+    expireStaleOnlineOrdersInTx(db, s.id);
     let items: unknown[];
     let total: number;
     if (body.items !== undefined) ({ items, total } = priceItems(db, s.id, body.items));
@@ -354,11 +381,10 @@ function merchantRoute(db: DB, cfg: PaymentsConfig, siteId: string): { route: "O
   return { route: result.route, ...(result.bankAccountId ? { bankAccountId: result.bankAccountId } : {}) };
 }
 
-function expireStaleOrderPayments(db: DB, orderId: string) {
-  const now = nowIso();
+function expireStaleOrderPaymentRowsInTx(db: DB, orderId: string, now: string) {
   const stale = db
     .query(
-      `SELECT id FROM order_payments WHERE order_id = ? AND status IN ('REQUESTED','UNKNOWN','CREATING') AND expires_at < ?
+      `SELECT id FROM order_payments WHERE order_id = ? AND status IN ('REQUESTED','AWAITING_BANK','UNKNOWN','CREATING') AND expires_at < ?
        AND NOT EXISTS (SELECT 1 FROM order_transactions t WHERE t.order_payment_id = order_payments.id)`,
     )
     .all(orderId, now) as Array<{ id: string }>;
@@ -366,6 +392,58 @@ function expireStaleOrderPayments(db: DB, orderId: string) {
     db.query("UPDATE order_payments SET status = 'EXPIRED', updated_at = ? WHERE id = ?").run(now, s.id);
     appendEvent(db, { actor: "system", type: "order.payment_expired", entity: "order", entityId: orderId, data: { order_payment_id: s.id } });
   }
+}
+
+/** Close and release an abandoned anonymous hold in the same immediate parent transaction. */
+function expireOnlineOrderIfDueInTx(db: DB, orderId: string, now: string): boolean {
+  const o = loadOrder(db, orderId);
+  if (o.channel !== "ONLINE" || o.status !== "OPEN" || (o.paid_cents ?? 0) > 0 || !o.reservation_expires_at) return false;
+  if (Date.parse(o.reservation_expires_at) > Date.parse(now)) return false;
+
+  expireStaleOrderPaymentRowsInTx(db, orderId, now);
+  const active = db
+    .query(
+      `SELECT MAX(expires_at) AS expires_at FROM order_payments
+       WHERE order_id = ? AND status IN ('CREATING','REQUESTED','AWAITING_BANK','UNKNOWN') AND expires_at >= ?`,
+    )
+    .get(orderId, now) as { expires_at: string | null };
+  if (active.expires_at) {
+    db.query("UPDATE orders SET reservation_expires_at = ?, updated_at = ? WHERE id = ? AND status = 'OPEN'").run(active.expires_at, now, orderId);
+    extendOnlineOrderReservationInTx(db, orderId, active.expires_at);
+    return false;
+  }
+
+  db.query("UPDATE orders SET status = 'CANCELLED', updated_at = ? WHERE id = ? AND status = 'OPEN' AND paid_cents = 0").run(now, orderId);
+  releaseOrderInventoryInTx(db, o.site_id, orderId, "system");
+  const site = db.query("SELECT provider_id FROM sites WHERE id = ?").get(o.site_id) as { provider_id: string };
+  // Legacy ONLINE orders were booked at creation; compensating reversals keep their history intact.
+  reverseOrderEntriesInTx(db, o.site_id, site.provider_id, orderId, "system");
+  appendEvent(db, {
+    actor: "system",
+    type: "order.expired",
+    entity: "order",
+    entityId: orderId,
+    data: { reservation_expires_at: o.reservation_expires_at },
+  });
+  return true;
+}
+
+function expireStaleOnlineOrdersInTx(db: DB, siteId: string) {
+  const now = nowIso();
+  const stale = db
+    .query(
+      `SELECT id FROM orders
+       WHERE site_id = ? AND channel = 'ONLINE' AND status = 'OPEN' AND paid_cents = 0
+         AND reservation_expires_at IS NOT NULL AND reservation_expires_at <= ?`,
+    )
+    .all(siteId, now) as Array<{ id: string }>;
+  for (const o of stale) expireOnlineOrderIfDueInTx(db, o.id, now);
+}
+
+function expireStaleOrderPayments(db: DB, orderId: string) {
+  const now = nowIso();
+  expireStaleOrderPaymentRowsInTx(db, orderId, now);
+  expireOnlineOrderIfDueInTx(db, orderId, now);
 }
 
 function requireClient(cfg: PaymentsConfig): PeyClient {
@@ -391,12 +469,16 @@ export async function payOrder(db: DB, cfg: PaymentsConfig, urls: CommerceUrls, 
     if (cfg.mode === "live" && !urls.publicBaseUrl.startsWith("https://")) throw conflict("pey payment links require an https public URL", "LINK_NOT_CONFIGURED");
   }
   const created = db.transaction(() => {
-    const o = loadOrder(db, orderId);
+    let o = loadOrder(db, orderId);
     const role = canSee(db, o, who);
     if (!role) throw notFound("order not found");
     if (role === "MERCHANT") requireScope(who.principal!, "payment:write");
     if (method === "PN" && role !== "MERCHANT") throw new MarketError(403, "FORBIDDEN", "PN payments require an authenticated merchant");
-    if (o.status !== "OPEN") throw conflict(`order is ${o.status}`, o.status === "PAID" ? "ALREADY_PAID" : "INVALID_STATE");
+    expireStaleOrderPayments(db, orderId);
+    o = loadOrder(db, orderId);
+    // Return a closed marker so expiry commits before the API raises the state conflict outside
+    // this transaction. Throwing here would roll back the inventory release.
+    if (o.status !== "OPEN") return { closed: String(o.status) };
     // Abono (compose FASE 2): the charge amount is chosen against the outstanding balance, never
     // against the order total. Default = everything she still owes; the server caps it there.
     const remaining = o.total_cents - (o.paid_cents || 0);
@@ -404,7 +486,6 @@ export async function payOrder(db: DB, cfg: PaymentsConfig, urls: CommerceUrls, 
     const requestedAmount = body.amount_cents === undefined ? remaining : body.amount_cents;
     if (typeof requestedAmount !== "number" || !Number.isInteger(requestedAmount)) throw invalid("amount_cents must be an integer");
     if (requestedAmount < 1 || requestedAmount > remaining) throw invalid(`amount_cents must be 1..${remaining}`); // pey acepta el centavo de la demo; el techo es el saldo real
-    expireStaleOrderPayments(db, orderId);
     // One intent in flight; settled abonos (CONFIRMED) are history and never block the next one.
     const open = db.query("SELECT id, status FROM order_payments WHERE order_id = ? AND status IN ('CREATING','REQUESTED','AWAITING_BANK','UNKNOWN')").get(orderId) as
       | { id: string; status: string }
@@ -425,10 +506,22 @@ export async function payOrder(db: DB, cfg: PaymentsConfig, urls: CommerceUrls, 
       `INSERT INTO order_payments (id, order_id, amount_cents, method, payout_route, bank_account_id, num_ref, expires_at, status, live, created_at, updated_at)
        VALUES (?,?,?,?,?,?,?,?,'CREATING',?,?,?)`,
     ).run(id, orderId, requestedAmount, method, route.route, route.bankAccountId ?? null, numRef, expires, client.live ? 1 : 0, now, now);
+    if (o.channel === "ONLINE") {
+      db.query("UPDATE orders SET reservation_expires_at = ?, updated_at = ? WHERE id = ? AND status = 'OPEN'").run(expires, now, orderId);
+      extendOnlineOrderReservationInTx(db, orderId, expires);
+    }
     appendEvent(db, { actor: role === "MERCHANT" ? who.principal!.userId : "buyer", type: "order.payment_requested", entity: "order", entityId: orderId, data: { order_payment_id: id, method, amount_cents: requestedAmount, outstanding_before_cents: remaining, payout_route: route.route, live: client.live } });
-    return { id, numRef, amount: requestedAmount, concept: String(o.concept), bankAccountId: route.bankAccountId };
+    return {
+      id,
+      numRef,
+      amount: requestedAmount,
+      concept: String(o.concept),
+      bankAccountId: route.bankAccountId,
+      previousReservationExpiresAt: o.reservation_expires_at as string | null,
+    };
   }).immediate();
 
+  if ("closed" in created) throw conflict(`order is ${created.closed}`, created.closed === "PAID" ? "ALREADY_PAID" : "INVALID_STATE");
   if ("existing" in created) return getOrder(db, orderId, who);
 
   const metadata = { order_payment_id: created.id, order_id: orderId };
@@ -459,6 +552,15 @@ export async function payOrder(db: DB, cfg: PaymentsConfig, urls: CommerceUrls, 
     const st = pe.kind === "UNKNOWN_OUTCOME" ? "UNKNOWN" : "FAILED";
     db.transaction(() => {
       db.query("UPDATE order_payments SET status = ?, failure = ?, updated_at = ? WHERE id = ? AND status = 'CREATING'").run(st, `${pe.kind} ${pe.httpStatus ?? ""} ${pe.peyType ?? ""}`.trim(), nowIso(), created.id);
+      // A definitive provider rejection may be retried, but retries cannot prolong an unpaid hold.
+      if (st === "FAILED" && created.previousReservationExpiresAt) {
+        db.query("UPDATE orders SET reservation_expires_at = ?, updated_at = ? WHERE id = ? AND status = 'OPEN'").run(
+          created.previousReservationExpiresAt,
+          nowIso(),
+          orderId,
+        );
+        extendOnlineOrderReservationInTx(db, orderId, created.previousReservationExpiresAt);
+      }
       appendEvent(db, { actor: "system", type: `order.payment_${st.toLowerCase()}`, entity: "order", entityId: orderId, data: { order_payment_id: created.id, kind: pe.kind } });
     }).immediate();
     if (st === "FAILED") throw new MarketError(502, "PEY_REJECTED", `pey refused the charge: ${pe.message}`);
@@ -522,7 +624,21 @@ function applyOrderTransaction(db: DB, orderPaymentId: string, evidence: OrderTr
     return "REJECTED";
   }
   const now = nowIso();
-  const ord = db.query("SELECT total_cents, paid_cents, status FROM orders WHERE id = ?").get(cur.order_id) as { total_cents: number; paid_cents: number; status: string };
+  const ord = db
+    .query(
+      `SELECT o.total_cents, o.paid_cents, o.status, o.channel, o.site_id, o.discount_cents, o.inventory_costs, s.provider_id
+       FROM orders o JOIN sites s ON s.id = o.site_id WHERE o.id = ?`,
+    )
+    .get(cur.order_id) as {
+    total_cents: number;
+    paid_cents: number;
+    status: string;
+    channel: string;
+    site_id: string;
+    provider_id: string;
+    discount_cents: number;
+    inventory_costs: string;
+  };
   // Money arriving after the order closed (late QR on a CANCELLED or PAID order) matched a real
   // charge, so the payment happened — but it has no open obligation to settle against. It stays in
   // review exactly like the surplus; it is never booked against a reversed tab.
@@ -555,8 +671,15 @@ function applyOrderTransaction(db: DB, orderPaymentId: string, evidence: OrderTr
   db.query("UPDATE order_payments SET status = 'CONFIRMED', updated_at = ? WHERE id = ?").run(now, orderPaymentId);
   db.query("UPDATE orders SET paid_cents = ?, updated_at = ? WHERE id = ?").run(newPaidCents, now, cur.order_id);
   if (newPaidCents >= ord.total_cents) db.query("UPDATE orders SET status = 'PAID', updated_at = ? WHERE id = ? AND status = 'OPEN'").run(now, cur.order_id);
-  const ordSite = db.query("SELECT o.site_id, s.provider_id FROM orders o JOIN sites s ON s.id = o.site_id WHERE o.id = ?").get(cur.order_id) as { site_id: string; provider_id: string };
-  recordOrderPaymentInTx(db, ordSite.site_id, ordSite.provider_id, cur.order_id, transactionId, paidCents, cur.live === 1, "pey");
+  if (ord.channel === "ONLINE") {
+    const committed = commitOnlineOrderInventoryInTx(db, cur.order_id, "pey");
+    recordOrderBookedInTx(db, ord.site_id, ord.provider_id, cur.order_id, ord.total_cents, ord.discount_cents, "pey");
+    recordOrderCogsInTx(db, ord.site_id, ord.provider_id, cur.order_id, JSON.parse(ord.inventory_costs || "[]"), "pey");
+    if (committed > 0) {
+      appendEvent(db, { actor: "pey", type: "order.inventory_committed", entity: "order", entityId: cur.order_id, data: { reservation_count: committed } });
+    }
+  }
+  recordOrderPaymentInTx(db, ord.site_id, ord.provider_id, cur.order_id, transactionId, paidCents, cur.live === 1, "pey");
   appendEvent(db, { actor: "pey", type: "order.paid", entity: "order", entityId: cur.order_id, data: { order_payment_id: orderPaymentId, transaction_id: transactionId, amount_cents: paidCents, paid_total_cents: newPaidCents, outstanding_after_cents: Math.max(0, ord.total_cents - newPaidCents), payment_method: tx.paymentMethod ?? "CODI", live: cur.live === 1 } });
   return "CONFIRMED";
 }

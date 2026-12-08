@@ -480,8 +480,14 @@ export function accountingSummary(db: DB, p: Principal, siteId: string, opts: { 
   const expensesCents = netDebit("OPERATING_EXPENSE");
   const knownCogsCents = netDebit("COGS_EXPENSE");
 
-  // Determine whether all non-cancelled orders in range have complete cost coverage
-  const orderConds = ["site_id = ?", "status != 'CANCELLED'"];
+  // A public inventory hold is not a sale. Cost coverage starts only once the order has been
+  // booked after verified payment (POS orders are booked immediately by merchant acceptance).
+  const orderConds = [
+    "site_id = ?",
+    "status != 'CANCELLED'",
+    `EXISTS (SELECT 1 FROM ledger_entries e
+             WHERE e.site_id = orders.site_id AND e.ref_type = 'order' AND e.ref_id = orders.id AND e.kind = 'ORDER_BOOKED')`,
+  ];
   const orderParams: unknown[] = [siteId];
   if (opts.from) {
     orderConds.push("created_at >= ?");
@@ -532,8 +538,9 @@ export function accountingSummary(db: DB, p: Principal, siteId: string, opts: { 
 /** Reconcile orders & settlements against the operational ledger. */
 export function reconcileSiteLedger(db: DB, p: Principal, siteId: string) {
   loadOwnedSite(db, p, siteId);
-  const orders = db.query("SELECT id, total_cents, paid_cents, status FROM orders WHERE site_id = ?").all(siteId) as Array<{
+  const orders = db.query("SELECT id, channel, total_cents, paid_cents, status FROM orders WHERE site_id = ?").all(siteId) as Array<{
     id: string;
+    channel: string;
     total_cents: number;
     paid_cents: number;
     status: string;
@@ -543,9 +550,10 @@ export function reconcileSiteLedger(db: DB, p: Principal, siteId: string) {
   let expectedAr = 0;
   for (const o of orders) {
     const hasBook = db.query("SELECT 1 FROM ledger_entries WHERE site_id = ? AND ref_type = 'order' AND ref_id = ? AND kind = 'ORDER_BOOKED'").get(siteId, o.id);
-    if (!hasBook) unbookedOrders.push(o.id);
+    const requiresBook = o.channel === "POS" || (o.paid_cents ?? 0) > 0 || o.status === "PAID";
+    if (requiresBook && !hasBook) unbookedOrders.push(o.id);
     // Abonos: an open tab that has already been paid in part only owes its balance.
-    if (o.status === "OPEN") expectedAr += o.total_cents - (o.paid_cents || 0);
+    if (o.status === "OPEN" && hasBook) expectedAr += o.total_cents - (o.paid_cents || 0);
     if (o.status === "PAID") {
       const hasPay = db
         .query("SELECT 1 FROM ledger_entries WHERE site_id = ? AND ref_type = 'order_payment' AND ref_id = ? AND kind IN ('PAYMENT_CONFIRMED','PAYMENT_SIMULATED')")
