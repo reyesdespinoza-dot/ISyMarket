@@ -369,3 +369,84 @@ describe("M1: AccountingEngine gates (LED-01..LED-06)", () => {
     expect((await call("GET", `/v1/sites/${m1.site.id}/accounting/export.csv`, undefined, auth(m2.u.token))).status).toBe(404);
   });
 });
+
+describe("M1: tenant idempotency namespaces", () => {
+  test("the same key is independent across sites and remains idempotent within each site", async () => {
+    const { call, auth, makeMerchant } = setup();
+    const first = await makeMerchant("idem_first", "idem-first");
+    const second = await makeMerchant("idem_second", "idem-second");
+    const merchants = [first, second];
+
+    for (const merchant of merchants) {
+      const offer = await call(
+        "POST",
+        `/v1/sites/${merchant.site.id}/offers`,
+        { sku: "SHARED", name: "Shared key item", price_cents: 1000, track_inventory: true, stock_qty: 1 },
+        auth(merchant.u.token),
+      );
+      expect(offer.status).toBe(201);
+    }
+
+    const adjustments = await Promise.all(
+      merchants.map((merchant) =>
+        call(
+          "POST",
+          `/v1/sites/${merchant.site.id}/inventory/adjust`,
+          { sku: "SHARED", delta: 1, reason: "RESTOCK", idempotency_key: "shared-key" },
+          auth(merchant.u.token),
+        ),
+      ),
+    );
+    expect(adjustments.map((result) => [result.status, result.json.replayed])).toEqual([[201, false], [201, false]]);
+    const adjustmentReplay = await call(
+      "POST",
+      `/v1/sites/${first.site.id}/inventory/adjust`,
+      { sku: "SHARED", delta: 1, reason: "RESTOCK", idempotency_key: "shared-key" },
+      auth(first.u.token),
+    );
+    expect(adjustmentReplay.json.movement.id).toBe(adjustments[0]!.json.movement.id);
+    expect(adjustmentReplay.json.replayed).toBe(true);
+
+    const csv = ["clave,producto,precio", "CSV-ITEM,CSV item,12.00"].join("\n");
+    const imports = await Promise.all(
+      merchants.map((merchant) =>
+        call(
+          "POST",
+          `/v1/sites/${merchant.site.id}/catalog/import/commit`,
+          { csv, idempotency_key: "shared-key" },
+          auth(merchant.u.token),
+        ),
+      ),
+    );
+    expect(imports.map((result) => [result.status, result.json.replayed])).toEqual([[201, false], [201, false]]);
+    const importReplay = await call(
+      "POST",
+      `/v1/sites/${first.site.id}/catalog/import/commit`,
+      { csv, idempotency_key: "shared-key" },
+      auth(first.u.token),
+    );
+    expect(importReplay.json.import_id).toBe(imports[0]!.json.import_id);
+    expect(importReplay.json.replayed).toBe(true);
+
+    const expenses = await Promise.all(
+      merchants.map((merchant) =>
+        call(
+          "POST",
+          `/v1/sites/${merchant.site.id}/accounting/expenses`,
+          { amount_cents: 500, memo: "Shared key expense", idempotency_key: "shared-key" },
+          auth(merchant.u.token),
+        ),
+      ),
+    );
+    expect(expenses.map((result) => [result.status, result.json.replayed])).toEqual([[201, false], [201, false]]);
+    expect(expenses[0]!.json.entry.id).not.toBe(expenses[1]!.json.entry.id);
+    const expenseReplay = await call(
+      "POST",
+      `/v1/sites/${first.site.id}/accounting/expenses`,
+      { amount_cents: 500, memo: "Shared key expense", idempotency_key: "shared-key" },
+      auth(first.u.token),
+    );
+    expect(expenseReplay.json.entry.id).toBe(expenses[0]!.json.entry.id);
+    expect(expenseReplay.json.replayed).toBe(true);
+  });
+});

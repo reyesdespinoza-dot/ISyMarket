@@ -45,6 +45,7 @@ export function validateGtin(raw: unknown, field = "gtin"): string | null {
 }
 
 function loadOwnedSite(db: DB, p: Principal, siteId: string) {
+  requireScope(p, "site:read");
   const s = db.query("SELECT id, provider_id, slug, status FROM sites WHERE id = ?").get(siteId) as
     | { id: string; provider_id: string; slug: string; status: string }
     | null;
@@ -421,7 +422,7 @@ export function commitOnlineOrderInventoryInTx(db: DB, orderId: string, actor: s
     .all(orderId) as Array<{ offer_id: string; site_id: string; sku: string; qty: number; stock_qty: number }>;
   for (const r of held) {
     const idemKey = `sale:${orderId}:${r.sku}`;
-    if (!db.query("SELECT 1 FROM inventory_movements WHERE idempotency_key = ?").get(idemKey)) {
+    if (!db.query("SELECT 1 FROM inventory_movements WHERE site_id = ? AND idempotency_key = ?").get(r.site_id, idemKey)) {
       db.query(
         `INSERT INTO inventory_movements (id, site_id, offer_id, sku, delta, balance_after, reason, ref_type, ref_id, idempotency_key, actor, created_at)
          VALUES (?,?,?,?,?,?, 'SALE', 'order', ?, ?, ?, ?)`,
@@ -462,7 +463,7 @@ export function reserveOrderInventoryInTx(
     if (offer.track_inventory !== 1) continue;
 
     const idemKey = `sale:${orderId}:${offer.sku}`;
-    if (db.query("SELECT 1 FROM inventory_movements WHERE idempotency_key = ?").get(idemKey)) continue;
+    if (db.query("SELECT 1 FROM inventory_movements WHERE site_id = ? AND idempotency_key = ?").get(siteId, idemKey)) continue;
     const next = offer.stock_qty - it.qty;
     if (next < 0) throw conflict(`insufficient stock for ${offer.sku} (available ${offer.stock_qty}, requested ${it.qty})`, "OUT_OF_STOCK");
 
@@ -501,7 +502,7 @@ export function releaseOrderInventoryInTx(db: DB, siteId: string, orderId: strin
     .all(siteId, orderId) as Array<{ offer_id: string; sku: string; delta: number }>;
   for (const mv of sales) {
     const idemKey = `cancel:${orderId}:${mv.sku}`;
-    if (db.query("SELECT 1 FROM inventory_movements WHERE idempotency_key = ?").get(idemKey)) continue;
+    if (db.query("SELECT 1 FROM inventory_movements WHERE site_id = ? AND idempotency_key = ?").get(siteId, idemKey)) continue;
     const offer = db.query("SELECT stock_qty FROM merchant_offers WHERE id = ?").get(mv.offer_id) as { stock_qty: number } | null;
     if (!offer) continue;
     const restore = Math.abs(mv.delta);

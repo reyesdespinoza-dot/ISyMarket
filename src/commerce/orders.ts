@@ -1,10 +1,11 @@
 import { requireScope, type Principal } from "../core/auth";
 import { appendEvent } from "../core/audit";
 import type { DB } from "../core/db";
-import { canonical, conflict, invalid, MarketError, newId, notFound, nowIso, sha256Hex } from "../core/util";
+import { canonical, conflict, forbidden, invalid, MarketError, newId, notFound, nowIso, sha256Hex } from "../core/util";
 import { actsForProvider } from "../market/catalog";
 import { mxnToCents, PeyError, type PeyClient, type PeyTransaction } from "../payments/pey_client";
 import type { PaymentsConfig } from "../payments/payments";
+import { resolvePayoutEligibility } from "../payments/payout_policy";
 import { publishedSnapshot } from "./sites";
 import type { ProductVariantGroup, ShippingSpec } from "./sitegen";
 import {
@@ -29,8 +30,9 @@ import { recordOrderBookedInTx, recordOrderCogsInTx, recordOrderPaymentInTx, rev
  GET /transaction answering PAID with the exact amount, bound to OUR QR / push / link.
 
  Online buyers have no account. Creating an order returns a one-time order token; only its hash
- is stored. Paying or viewing the order needs that token. Prices always come from the database:
- a client-sent price is never read.
+ is stored. Viewing the order and requesting QR or LINK payment needs that token; PN additionally
+ requires the authenticated merchant. Prices always come from the database: a client-sent price
+ is never read.
 */
 
 const ORDER_TOKEN_RE = /^ord_tok_[A-Za-z0-9_-]{32,}$/;
@@ -356,11 +358,14 @@ export function createPosOrder(db: DB, p: Principal, siteId: string, body: Recor
 
 export function getOrder(db: DB, id: string, who: { token?: string | null; principal?: Principal | null }) {
   const o = loadOrder(db, id);
-  if (!canSee(db, o, who)) throw notFound("order not found");
+  const role = canSee(db, o, who);
+  if (!role) throw notFound("order not found");
+  if (role === "MERCHANT") requireScope(who.principal!, "site:read");
   return publicView(db, o);
 }
 
 export function listSiteOrders(db: DB, p: Principal, siteId: string) {
+  requireScope(p, "site:read");
   const s = db.query("SELECT provider_id FROM sites WHERE id = ?").get(siteId) as { provider_id: string } | null;
   if (!s || !actsForProvider(db, p, s.provider_id)) throw notFound("site not found");
   return db.query("SELECT id, channel, total_cents, concept, status, customer_id, due_at, created_at FROM orders WHERE site_id = ? ORDER BY created_at DESC LIMIT 200").all(siteId);
@@ -371,16 +376,9 @@ function merchantRoute(db: DB, cfg: PaymentsConfig, siteId: string): { route: "O
     provider_id: string;
     operator_user_id: string;
   };
-  const owner = cfg.accountOwnerHandle ? (db.query("SELECT id FROM users WHERE handle = ?").get(cfg.accountOwnerHandle.toLowerCase()) as { id: string } | null) : null;
-  if (owner && owner.id === s.operator_user_id) return { route: "OWN_ACCOUNT" };
-  if (cfg.platformAuthorized) {
-    const acct = db.query("SELECT pey_bank_account_id, codi_status, owner_verified FROM payout_accounts WHERE provider_id = ?").get(s.provider_id) as
-      | { pey_bank_account_id: string; codi_status: string; owner_verified: number }
-      | null;
-    if (acct && acct.codi_status === "ACTIVE" && acct.owner_verified === 1) return { route: "PLATFORM_5_4", bankAccountId: acct.pey_bank_account_id };
-    throw conflict("this store has no ACTIVE, owner-verified pey account of its own", "PAYOUT_NOT_ELIGIBLE");
-  }
-  throw conflict("pey's API terms (§3.3) forbid charging in favour of third-party accounts without written authorisation; this store cannot receive CoDi payments on this server", "PAYOUT_NOT_ELIGIBLE");
+  const result = resolvePayoutEligibility(db, cfg, s.operator_user_id, s.provider_id);
+  if (!result.eligible || result.route === "NONE") throw conflict(result.reason!, "PAYOUT_NOT_ELIGIBLE");
+  return { route: result.route, ...(result.bankAccountId ? { bankAccountId: result.bankAccountId } : {}) };
 }
 
 function expireStaleOrderPaymentRowsInTx(db: DB, orderId: string, now: string) {
@@ -474,7 +472,8 @@ export async function payOrder(db: DB, cfg: PaymentsConfig, urls: CommerceUrls, 
     let o = loadOrder(db, orderId);
     const role = canSee(db, o, who);
     if (!role) throw notFound("order not found");
-    if (role === "MERCHANT" && !who.principal?.scopes.has("payment:write")) throw new MarketError(403, "FORBIDDEN", "missing scope payment:write");
+    if (role === "MERCHANT") requireScope(who.principal!, "payment:write");
+    if (method === "PN" && role !== "MERCHANT") throw new MarketError(403, "FORBIDDEN", "PN payments require an authenticated merchant");
     expireStaleOrderPayments(db, orderId);
     o = loadOrder(db, orderId);
     // Return a closed marker so expiry commits before the API raises the state conflict outside
@@ -530,14 +529,23 @@ export async function payOrder(db: DB, cfg: PaymentsConfig, urls: CommerceUrls, 
   try {
     if (method === "QR") {
       const r = await client.createQr({ amountCents: created.amount, concept, expirationS: cfg.qrExpirationS, numRef: created.numRef, bankAccountId: created.bankAccountId, metadata });
-      db.query("UPDATE order_payments SET status = 'REQUESTED', pey_qr_id = ?, qr_string = ?, qr_image = ?, updated_at = ? WHERE id = ? AND status = 'CREATING'").run(r.id, r.qrString, r.qrImage, nowIso(), created.id);
+      db.transaction(() => {
+        const saved = db.query("UPDATE order_payments SET status = 'REQUESTED', pey_qr_id = ?, qr_string = ?, qr_image = ?, updated_at = ? WHERE id = ? AND status = 'CREATING'").run(r.id, r.qrString, r.qrImage, nowIso(), created.id);
+        if (saved.changes === 1) appendEvent(db, { actor: "pey", type: "order.payment_ready", entity: "order", entityId: orderId, data: { order_payment_id: created.id, method, pey_qr_id: r.id } });
+      }).immediate();
     } else if (method === "PN") {
       const r = await client.createPushNotification({ amountCents: created.amount, concept, expirationS: Math.max(360, cfg.qrExpirationS), numRef: created.numRef, bankAccountId: created.bankAccountId, metadata, phoneNumber: phone });
-      db.query("UPDATE order_payments SET status = 'REQUESTED', pey_transaction_id = ?, updated_at = ? WHERE id = ? AND status = 'CREATING'").run(r.transactionId, nowIso(), created.id);
+      db.transaction(() => {
+        const saved = db.query("UPDATE order_payments SET status = 'REQUESTED', pey_transaction_id = ?, updated_at = ? WHERE id = ? AND status = 'CREATING'").run(r.transactionId, nowIso(), created.id);
+        if (saved.changes === 1) appendEvent(db, { actor: "pey", type: "order.payment_ready", entity: "order", entityId: orderId, data: { order_payment_id: created.id, method, pey_transaction_id: r.transactionId } });
+      }).immediate();
     } else {
       const back = `${urls.publicBaseUrl!.replace(/\/$/, "")}/pedido/${orderId}`;
       const r = await client.createPaymentLink({ amountCents: created.amount, successUrl: back + "?pagado=1", backUrl: back, clientReferenceId: created.id, metadata });
-      db.query("UPDATE order_payments SET status = 'REQUESTED', pey_link_id = ?, link_url = ?, updated_at = ? WHERE id = ? AND status = 'CREATING'").run(r.id, r.url, nowIso(), created.id);
+      db.transaction(() => {
+        const saved = db.query("UPDATE order_payments SET status = 'REQUESTED', pey_link_id = ?, link_url = ?, updated_at = ? WHERE id = ? AND status = 'CREATING'").run(r.id, r.url, nowIso(), created.id);
+        if (saved.changes === 1) appendEvent(db, { actor: "pey", type: "order.payment_ready", entity: "order", entityId: orderId, data: { order_payment_id: created.id, method, pey_link_id: r.id } });
+      }).immediate();
     }
   } catch (e) {
     const pe = e instanceof PeyError ? e : new PeyError("UNKNOWN_OUTCOME", null, null, String(e));
@@ -569,100 +577,142 @@ export type OrderOutcome = "CONFIRMED" | "EXTRA" | "PENDING" | "REJECTED" | "ALR
 
 const EXPECTED_TYPE = { QR: "API_CODI_QR", PN: "API_CODI_PN", LINK: "PAYMENT_LINK" } as const;
 
-/** The only code path that can mark an order PAID. */
-async function verifyOrderTx(db: DB, client: PeyClient, orderPaymentId: string, transactionId: string): Promise<OrderOutcome> {
-  const req = db.query("SELECT * FROM order_payments WHERE id = ?").get(orderPaymentId) as Record<string, any>;
+interface OrderTransactionEvidence {
+  transactionId: string;
+  tx: PeyTransaction | null;
+  bound: boolean;
+}
+
+async function inspectOrderTransaction(client: PeyClient, req: Record<string, any>, transactionId: string, recoveredProviderId?: string): Promise<OrderTransactionEvidence> {
   const tx: PeyTransaction | null = transactionId ? await client.getTransaction(transactionId) : null;
   let bound = true;
-  if (tx && req.method === "QR") bound = (await client.listQrTransactions(req.pey_qr_id)).some((t) => t.id === transactionId);
+  if (tx && req.method === "QR") bound = (await client.listQrTransactions(recoveredProviderId ?? req.pey_qr_id)).some((t) => t.id === transactionId);
   if (tx && req.method === "LINK") {
-    const link = await client.getPaymentLink(req.pey_link_id);
+    const link = await client.getPaymentLink(recoveredProviderId ?? req.pey_link_id);
     bound = !!link && (link.transactions ?? []).some((t) => t.transactionId === transactionId);
   }
-  return db.transaction((): OrderOutcome => {
-    const cur = db.query("SELECT * FROM order_payments WHERE id = ?").get(orderPaymentId) as Record<string, any>;
-    if (db.query("SELECT 1 FROM order_transactions WHERE transaction_id = ?").get(transactionId)) return "ALREADY";
-    if (!tx) {
-      anomaly(db, orderPaymentId, "TRANSACTION_NOT_FOUND", `pey has no transaction ${transactionId} for this API key`);
-      return "REJECTED";
+  return { transactionId, tx, bound };
+}
+
+/** The only code path that can mark an order PAID. Must run inside the caller's transaction. */
+function applyOrderTransaction(db: DB, orderPaymentId: string, evidence: OrderTransactionEvidence): OrderOutcome {
+  const { transactionId, tx, bound } = evidence;
+  const cur = db.query("SELECT * FROM order_payments WHERE id = ?").get(orderPaymentId) as Record<string, any>;
+  if (db.query("SELECT 1 FROM order_transactions WHERE transaction_id = ?").get(transactionId)) return "ALREADY";
+  if (!tx) {
+    anomaly(db, orderPaymentId, "TRANSACTION_NOT_FOUND", `pey has no transaction ${transactionId} for this API key`);
+    return "REJECTED";
+  }
+  if (tx.status !== "PAID") {
+    if (["CREATING", "REQUESTED", "UNKNOWN"].includes(cur.status)) {
+      db.query("UPDATE order_payments SET status = 'AWAITING_BANK', updated_at = ? WHERE id = ?").run(nowIso(), orderPaymentId);
+      appendEvent(db, { actor: "pey", type: "order.payment_awaiting_bank", entity: "order", entityId: cur.order_id, data: { order_payment_id: orderPaymentId, transaction_id: transactionId } });
     }
-    if (tx.status !== "PAID") {
-      if (["REQUESTED", "UNKNOWN"].includes(cur.status)) db.query("UPDATE order_payments SET status = 'AWAITING_BANK', updated_at = ? WHERE id = ?").run(nowIso(), orderPaymentId);
-      return "PENDING";
+    return "PENDING";
+  }
+  const method = cur.method as keyof typeof EXPECTED_TYPE;
+  const paidCents = mxnToCents(tx.amountBreakdown?.base ?? tx.amount);
+  const problems: string[] = [];
+  if (method !== "LINK" && tx.paymentMethod && tx.paymentMethod !== "CODI") problems.push(`paymentMethod ${tx.paymentMethod}`);
+  if (method === "LINK" && tx.paymentMethod && tx.paymentMethod !== "CODI" && tx.paymentMethod !== "CARD") problems.push(`paymentMethod ${tx.paymentMethod}`);
+  if (tx.payableType && tx.payableType !== EXPECTED_TYPE[method]) problems.push(`payableType ${tx.payableType}`);
+  if (tx.currency && tx.currency !== "MXN") problems.push(`currency ${tx.currency}`);
+  if (!bound) problems.push(`transaction is not listed under our ${method}`);
+  if (method === "PN" && cur.pey_transaction_id !== transactionId) problems.push("transaction is not our push notification");
+  if (problems.length) {
+    anomaly(db, orderPaymentId, "TRANSACTION_MISMATCH", problems.join("; "));
+    return "REJECTED";
+  }
+  const now = nowIso();
+  const ord = db
+    .query(
+      `SELECT o.total_cents, o.paid_cents, o.status, o.channel, o.site_id, o.discount_cents, o.inventory_costs, s.provider_id
+       FROM orders o JOIN sites s ON s.id = o.site_id WHERE o.id = ?`,
+    )
+    .get(cur.order_id) as {
+    total_cents: number;
+    paid_cents: number;
+    status: string;
+    channel: string;
+    site_id: string;
+    provider_id: string;
+    discount_cents: number;
+    inventory_costs: string;
+  };
+  // Money arriving after the order closed (late QR on a CANCELLED or PAID order) matched a real
+  // charge, so the payment happened — but it has no open obligation to settle against. It stays in
+  // review exactly like the surplus; it is never booked against a reversed tab.
+  if (ord.status !== "OPEN") {
+    db.query("INSERT INTO order_transactions (transaction_id, order_payment_id, role, amount_cents, payment_method, date_paid, verified_at) VALUES (?,?,'EXTRA',?,?,?,?)").run(transactionId, orderPaymentId, paidCents, tx.paymentMethod ?? "CODI", tx.datePaid ?? null, now);
+    anomaly(db, orderPaymentId, "PAYMENT_AFTER_CLOSE", `transaction ${transactionId} paid ${paidCents} centavos; the order is ${ord.status}: the money stays in review`);
+    return "EXTRA";
+  }
+  const remaining = Math.max(0, ord.total_cents - (ord.paid_cents || 0));
+  const hasSettlement = db.query("SELECT 1 FROM order_transactions WHERE order_payment_id = ? AND role = 'SETTLEMENT'").get(orderPaymentId);
+  if (hasSettlement) {
+    db.query("INSERT INTO order_transactions (transaction_id, order_payment_id, role, amount_cents, payment_method, date_paid, verified_at) VALUES (?,?,'EXTRA',?,?,?,?)").run(transactionId, orderPaymentId, paidCents, tx.paymentMethod ?? "?", tx.datePaid ?? null, now);
+    anomaly(db, orderPaymentId, "EXTRA_PAYMENT", `transaction ${transactionId} paid ${paidCents} centavos on an already-settled charge`);
+    return "EXTRA";
+  }
+  if (paidCents !== cur.amount_cents) {
+    db.query("INSERT INTO order_transactions (transaction_id, order_payment_id, role, amount_cents, payment_method, date_paid, verified_at) VALUES (?,?,'EXTRA',?,?,?,?)").run(transactionId, orderPaymentId, paidCents, tx.paymentMethod ?? "?", tx.datePaid ?? null, now);
+    anomaly(db, orderPaymentId, "AMOUNT_MISMATCH", `transaction ${transactionId} paid ${paidCents} centavos; the charge asked for ${cur.amount_cents}`);
+    return "EXTRA";
+  }
+  // Abono guard: a settlement that cannot belong to this order's outstanding balance (a late
+  // payment racing a newer abono) stays in review — recorded, never credited, no virtual saldo.
+  if (paidCents > remaining) {
+    db.query("INSERT INTO order_transactions (transaction_id, order_payment_id, role, amount_cents, payment_method, date_paid, verified_at) VALUES (?,?,'EXTRA',?,?,?,?)").run(transactionId, orderPaymentId, paidCents, tx.paymentMethod ?? "CODI", tx.datePaid ?? null, now);
+    anomaly(db, orderPaymentId, "SURPLUS_PAYMENT", `transaction ${transactionId} paid ${paidCents} centavos; the outstanding balance was ${remaining}: the surplus stays in review, it is not credited`);
+    return "EXTRA";
+  }
+  const newPaidCents = (ord.paid_cents || 0) + paidCents;
+  db.query("INSERT INTO order_transactions (transaction_id, order_payment_id, role, amount_cents, payment_method, date_paid, verified_at) VALUES (?,?,'SETTLEMENT',?,?,?,?)").run(transactionId, orderPaymentId, paidCents, tx.paymentMethod ?? "CODI", tx.datePaid ?? null, now);
+  db.query("UPDATE order_payments SET status = 'CONFIRMED', updated_at = ? WHERE id = ?").run(now, orderPaymentId);
+  db.query("UPDATE orders SET paid_cents = ?, updated_at = ? WHERE id = ?").run(newPaidCents, now, cur.order_id);
+  if (newPaidCents >= ord.total_cents) db.query("UPDATE orders SET status = 'PAID', updated_at = ? WHERE id = ? AND status = 'OPEN'").run(now, cur.order_id);
+  if (ord.channel === "ONLINE") {
+    const committed = commitOnlineOrderInventoryInTx(db, cur.order_id, "pey");
+    recordOrderBookedInTx(db, ord.site_id, ord.provider_id, cur.order_id, ord.total_cents, ord.discount_cents, "pey");
+    recordOrderCogsInTx(db, ord.site_id, ord.provider_id, cur.order_id, JSON.parse(ord.inventory_costs || "[]"), "pey");
+    if (committed > 0) {
+      appendEvent(db, { actor: "pey", type: "order.inventory_committed", entity: "order", entityId: cur.order_id, data: { reservation_count: committed } });
     }
-    const method = cur.method as keyof typeof EXPECTED_TYPE;
-    const paidCents = mxnToCents(tx.amountBreakdown?.base ?? tx.amount);
-    const problems: string[] = [];
-    if (method !== "LINK" && tx.paymentMethod && tx.paymentMethod !== "CODI") problems.push(`paymentMethod ${tx.paymentMethod}`);
-    if (method === "LINK" && tx.paymentMethod && tx.paymentMethod !== "CODI" && tx.paymentMethod !== "CARD") problems.push(`paymentMethod ${tx.paymentMethod}`);
-    if (tx.payableType && tx.payableType !== EXPECTED_TYPE[method]) problems.push(`payableType ${tx.payableType}`);
-    if (tx.currency && tx.currency !== "MXN") problems.push(`currency ${tx.currency}`);
-    if (!bound) problems.push(`transaction is not listed under our ${method}`);
-    if (method === "PN" && cur.pey_transaction_id !== transactionId) problems.push("transaction is not our push notification");
-    if (problems.length) {
-      anomaly(db, orderPaymentId, "TRANSACTION_MISMATCH", problems.join("; "));
-      return "REJECTED";
-    }
-    const now = nowIso();
-    const ord = db
-      .query(
-        `SELECT o.total_cents, o.paid_cents, o.status, o.channel, o.site_id, o.discount_cents, o.inventory_costs, s.provider_id
-         FROM orders o JOIN sites s ON s.id = o.site_id WHERE o.id = ?`,
-      )
-      .get(cur.order_id) as {
-      total_cents: number;
-      paid_cents: number;
-      status: string;
-      channel: string;
-      site_id: string;
-      provider_id: string;
-      discount_cents: number;
-      inventory_costs: string;
-    };
-    // Money arriving after the order closed (late QR on a CANCELLED or PAID order) matched a real
-    // charge, so the payment happened — but it has no open obligation to settle against. It stays in
-    // review exactly like the surplus; it is never booked against a reversed tab.
-    if (ord.status !== "OPEN") {
-      db.query("INSERT INTO order_transactions (transaction_id, order_payment_id, role, amount_cents, payment_method, date_paid, verified_at) VALUES (?,?,'EXTRA',?,?,?,?)").run(transactionId, orderPaymentId, paidCents, tx.paymentMethod ?? "CODI", tx.datePaid ?? null, now);
-      anomaly(db, orderPaymentId, "PAYMENT_AFTER_CLOSE", `transaction ${transactionId} paid ${paidCents} centavos; the order is ${ord.status}: the money stays in review`);
-      return "EXTRA";
-    }
-    const remaining = Math.max(0, ord.total_cents - (ord.paid_cents || 0));
-    const hasSettlement = db.query("SELECT 1 FROM order_transactions WHERE order_payment_id = ? AND role = 'SETTLEMENT'").get(orderPaymentId);
-    if (hasSettlement) {
-      db.query("INSERT INTO order_transactions (transaction_id, order_payment_id, role, amount_cents, payment_method, date_paid, verified_at) VALUES (?,?,'EXTRA',?,?,?,?)").run(transactionId, orderPaymentId, paidCents, tx.paymentMethod ?? "?", tx.datePaid ?? null, now);
-      anomaly(db, orderPaymentId, "EXTRA_PAYMENT", `transaction ${transactionId} paid ${paidCents} centavos on an already-settled charge`);
-      return "EXTRA";
-    }
-    if (paidCents !== cur.amount_cents) {
-      db.query("INSERT INTO order_transactions (transaction_id, order_payment_id, role, amount_cents, payment_method, date_paid, verified_at) VALUES (?,?,'EXTRA',?,?,?,?)").run(transactionId, orderPaymentId, paidCents, tx.paymentMethod ?? "?", tx.datePaid ?? null, now);
-      anomaly(db, orderPaymentId, "AMOUNT_MISMATCH", `transaction ${transactionId} paid ${paidCents} centavos; the charge asked for ${cur.amount_cents}`);
-      return "EXTRA";
-    }
-    // Abono guard: a settlement that cannot belong to this order's outstanding balance (a late
-    // payment racing a newer abono) stays in review — recorded, never credited, no virtual saldo.
-    if (paidCents > remaining) {
-      db.query("INSERT INTO order_transactions (transaction_id, order_payment_id, role, amount_cents, payment_method, date_paid, verified_at) VALUES (?,?,'EXTRA',?,?,?,?)").run(transactionId, orderPaymentId, paidCents, tx.paymentMethod ?? "CODI", tx.datePaid ?? null, now);
-      anomaly(db, orderPaymentId, "SURPLUS_PAYMENT", `transaction ${transactionId} paid ${paidCents} centavos; the outstanding balance was ${remaining}: the surplus stays in review, it is not credited`);
-      return "EXTRA";
-    }
-    const newPaidCents = (ord.paid_cents || 0) + paidCents;
-    db.query("INSERT INTO order_transactions (transaction_id, order_payment_id, role, amount_cents, payment_method, date_paid, verified_at) VALUES (?,?,'SETTLEMENT',?,?,?,?)").run(transactionId, orderPaymentId, paidCents, tx.paymentMethod ?? "CODI", tx.datePaid ?? null, now);
-    db.query("UPDATE order_payments SET status = 'CONFIRMED', updated_at = ? WHERE id = ?").run(now, orderPaymentId);
-    db.query("UPDATE orders SET paid_cents = ?, updated_at = ? WHERE id = ?").run(newPaidCents, now, cur.order_id);
-    if (newPaidCents >= ord.total_cents) db.query("UPDATE orders SET status = 'PAID', updated_at = ? WHERE id = ? AND status = 'OPEN'").run(now, cur.order_id);
-    if (ord.channel === "ONLINE") {
-      const committed = commitOnlineOrderInventoryInTx(db, cur.order_id, "pey");
-      recordOrderBookedInTx(db, ord.site_id, ord.provider_id, cur.order_id, ord.total_cents, ord.discount_cents, "pey");
-      recordOrderCogsInTx(db, ord.site_id, ord.provider_id, cur.order_id, JSON.parse(ord.inventory_costs || "[]"), "pey");
-      if (committed > 0) {
-        appendEvent(db, { actor: "pey", type: "order.inventory_committed", entity: "order", entityId: cur.order_id, data: { reservation_count: committed } });
-      }
-    }
-    recordOrderPaymentInTx(db, ord.site_id, ord.provider_id, cur.order_id, transactionId, paidCents, cur.live === 1, "pey");
-    appendEvent(db, { actor: "pey", type: "order.paid", entity: "order", entityId: cur.order_id, data: { order_payment_id: orderPaymentId, transaction_id: transactionId, amount_cents: paidCents, paid_total_cents: newPaidCents, outstanding_after_cents: Math.max(0, ord.total_cents - newPaidCents), payment_method: tx.paymentMethod ?? "CODI", live: cur.live === 1 } });
-    return "CONFIRMED";
-  }).immediate();
+  }
+  recordOrderPaymentInTx(db, ord.site_id, ord.provider_id, cur.order_id, transactionId, paidCents, cur.live === 1, "pey");
+  appendEvent(db, { actor: "pey", type: "order.paid", entity: "order", entityId: cur.order_id, data: { order_payment_id: orderPaymentId, transaction_id: transactionId, amount_cents: paidCents, paid_total_cents: newPaidCents, outstanding_after_cents: Math.max(0, ord.total_cents - newPaidCents), payment_method: tx.paymentMethod ?? "CODI", live: cur.live === 1 } });
+  return "CONFIRMED";
+}
+
+async function verifyOrderTx(db: DB, client: PeyClient, orderPaymentId: string, transactionId: string): Promise<OrderOutcome> {
+  const req = db.query("SELECT * FROM order_payments WHERE id = ?").get(orderPaymentId) as Record<string, any>;
+  const evidence = await inspectOrderTransaction(client, req, transactionId);
+  return db.transaction(() => applyOrderTransaction(db, orderPaymentId, evidence)).immediate();
+}
+
+interface OrderReferenceRecovery {
+  method: "QR" | "PN" | "LINK";
+  value: string;
+  orderId: string;
+}
+
+function recoverOrderReferenceInTx(db: DB, orderPaymentId: string, recovery: OrderReferenceRecovery) {
+  const saved = recovery.method === "QR"
+    ? db.query("UPDATE order_payments SET pey_qr_id = ?, status = 'REQUESTED', updated_at = ? WHERE id = ? AND status IN ('CREATING','UNKNOWN') AND pey_qr_id IS NULL").run(recovery.value, nowIso(), orderPaymentId)
+    : recovery.method === "PN"
+      ? db.query("UPDATE order_payments SET pey_transaction_id = ?, status = 'REQUESTED', updated_at = ? WHERE id = ? AND status IN ('CREATING','UNKNOWN') AND pey_transaction_id IS NULL").run(recovery.value, nowIso(), orderPaymentId)
+      : db.query("UPDATE order_payments SET pey_link_id = ?, status = 'REQUESTED', updated_at = ? WHERE id = ? AND status IN ('CREATING','UNKNOWN') AND pey_link_id IS NULL").run(recovery.value, nowIso(), orderPaymentId);
+  const current = db.query(
+    recovery.method === "QR"
+      ? "SELECT pey_qr_id AS provider_id FROM order_payments WHERE id = ?"
+      : recovery.method === "PN"
+        ? "SELECT pey_transaction_id AS provider_id FROM order_payments WHERE id = ?"
+        : "SELECT pey_link_id AS provider_id FROM order_payments WHERE id = ?",
+  ).get(orderPaymentId) as { provider_id: string | null } | null;
+  if (current?.provider_id !== recovery.value) throw new Error("order provider reference recovery lost a concurrent update");
+  if (saved.changes === 1) {
+    appendEvent(db, { actor: "pey", type: "order.payment_recovered", entity: "order", entityId: recovery.orderId, data: { order_payment_id: orderPaymentId, method: recovery.method, provider_reference: recovery.value } });
+  }
 }
 
 /**
@@ -670,38 +720,54 @@ async function verifyOrderTx(db: DB, client: PeyClient, orderPaymentId: string, 
  * the event is not ours either. Throws when pey cannot be asked (the webhook then answers 500 and
  * its receipt stays retryable).
  */
-export async function handleCommerceEvent(db: DB, client: PeyClient, ev: Record<string, any>): Promise<{ outcomes: OrderOutcome[] } | null> {
-  const meta = ev.metadata?.externalMetadata ?? ev.metadata ?? {};
+export async function handleCommerceEvent(
+  db: DB,
+  client: PeyClient,
+  ev: Record<string, any>,
+  complete?: (outcomes: OrderOutcome[]) => void,
+): Promise<{ outcomes: OrderOutcome[] } | null> {
+  const linkMeta = Array.isArray(ev.transactions)
+    ? ev.transactions.map((t: any) => t?.metadata?.externalMetadata ?? t?.metadata).find((m: unknown) => m && typeof m === "object")
+    : null;
+  const meta = ev.metadata?.externalMetadata ?? ev.metadata ?? linkMeta ?? {};
   const find = (sql: string, v: unknown) => (typeof v === "string" && v ? (db.query(sql).get(v) as { id: string } | null)?.id ?? null : null);
   let id: string | null = null;
+  let providerId: string | undefined;
+  let recovery: OrderReferenceRecovery | null = null;
   let txIds: string[] = [];
   if (ev.type === "codi.qr.payment_received") {
     id = find("SELECT id FROM order_payments WHERE pey_qr_id = ?", ev.codiQrId);
+    providerId = typeof ev.codiQrId === "string" && ev.codiQrId ? ev.codiQrId : undefined;
     txIds = [String(ev.transactionId ?? "")];
   } else if (ev.type === "codi.pn.payment_received") {
     id = find("SELECT id FROM order_payments WHERE pey_transaction_id = ?", ev.transactionId);
+    providerId = typeof ev.transactionId === "string" && ev.transactionId ? ev.transactionId : undefined;
     txIds = [String(ev.transactionId ?? "")];
   } else if (ev.type === "payment_link.status_updated") {
     id = find("SELECT id FROM order_payments WHERE pey_link_id = ?", ev.paymentLinkId);
+    providerId = typeof ev.paymentLinkId === "string" && ev.paymentLinkId ? ev.paymentLinkId : undefined;
     txIds = Array.isArray(ev.transactions) ? ev.transactions.map((t: any) => String(t?.transactionId ?? "")).filter(Boolean) : [];
-    if (id && !txIds.length) return { outcomes: ["PENDING"] }; // PROCESSING: nothing paid yet
   }
-  // A create call that timed out (UNKNOWN) is adopted only through our own metadata AND an UNKNOWN row.
+  // A resource created before a crash/timeout is adopted only through the complete metadata we issued.
   if (!id && typeof meta.order_payment_id === "string") {
-    const r = db.query("SELECT id, status, method FROM order_payments WHERE id = ?").get(meta.order_payment_id) as { id: string; status: string; method: string } | null;
-    if (r && r.status === "UNKNOWN") {
-      db.transaction(() => {
-        if (ev.type === "codi.qr.payment_received" && r.method === "QR") db.query("UPDATE order_payments SET pey_qr_id = ? WHERE id = ? AND pey_qr_id IS NULL").run(ev.codiQrId, r.id);
-        if (ev.type === "codi.pn.payment_received" && r.method === "PN") db.query("UPDATE order_payments SET pey_transaction_id = ? WHERE id = ? AND pey_transaction_id IS NULL").run(ev.transactionId, r.id);
-        if (ev.type === "payment_link.status_updated" && r.method === "LINK") db.query("UPDATE order_payments SET pey_link_id = ? WHERE id = ? AND pey_link_id IS NULL").run(ev.paymentLinkId, r.id);
-      }).immediate();
+    const r = db.query("SELECT id, order_id, status, method FROM order_payments WHERE id = ?").get(meta.order_payment_id) as { id: string; order_id: string; status: string; method: string } | null;
+    if (r && ["CREATING", "UNKNOWN"].includes(r.status) && meta.order_id === r.order_id && providerId) {
+      const expectedMethod = ev.type === "codi.qr.payment_received" ? "QR" : ev.type === "codi.pn.payment_received" ? "PN" : ev.type === "payment_link.status_updated" ? "LINK" : null;
+      if (!expectedMethod || r.method !== expectedMethod) return null;
       id = r.id;
+      recovery = { method: expectedMethod, value: providerId, orderId: r.order_id };
     }
   }
   if (!id) return null;
-  const outcomes: OrderOutcome[] = [];
-  for (const t of txIds) outcomes.push(await verifyOrderTx(db, client, id, t));
-  return { outcomes };
+  const req = db.query("SELECT * FROM order_payments WHERE id = ?").get(id) as Record<string, any>;
+  const evidence: OrderTransactionEvidence[] = [];
+  for (const transactionId of txIds) evidence.push(await inspectOrderTransaction(client, req, transactionId, recovery?.value));
+  return db.transaction(() => {
+    if (recovery) recoverOrderReferenceInTx(db, id!, recovery);
+    const outcomes = evidence.length ? evidence.map((item) => applyOrderTransaction(db, id!, item)) : ["PENDING" as const];
+    complete?.(outcomes);
+    return { outcomes };
+  }).immediate();
 }
 
 /** Buyer or merchant asks the server to re-check pey (lost webhook). Never trusts the caller's word. */
@@ -721,8 +787,10 @@ export async function refreshOrder(db: DB, cfg: PaymentsConfig, orderId: string,
   return getOrder(db, orderId, who);
 }
 
-/** Merchant cancels an unpaid order. A confirmed payment can never be cancelled here. */
+/** A human merchant cancels an unpaid order. A confirmed payment can never be cancelled here. */
 export function cancelOrder(db: DB, p: Principal, orderId: string) {
+  if (p.kind !== "human" || p.agentProviderId) throw forbidden("only a human merchant may cancel orders");
+  requireScope(p, "payment:write");
   return db.transaction(() => {
     const o = loadOrder(db, orderId);
     if (canSee(db, o, { principal: p }) !== "MERCHANT") throw notFound("order not found");

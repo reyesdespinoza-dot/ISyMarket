@@ -62,6 +62,7 @@ export function applyBps(amountCents: number, bps: number): number {
 }
 
 function loadOwnedSite(db: DB, p: Principal, siteId: string) {
+  requireScope(p, "site:read");
   const s = db.query("SELECT id, provider_id, slug FROM sites WHERE id = ?").get(siteId) as
     | { id: string; provider_id: string; slug: string }
     | null;
@@ -94,9 +95,8 @@ export function postEntryInTx(
   if (!input.idempotencyKey || input.idempotencyKey.length > 160) throw invalid("idempotencyKey required");
   if (input.lines.length < 2) throw invalid("ledger entry requires at least 2 balanced lines");
 
-  const existing = db.query("SELECT * FROM ledger_entries WHERE idempotency_key = ?").get(input.idempotencyKey) as Record<string, any> | null;
+  const existing = db.query("SELECT * FROM ledger_entries WHERE site_id = ? AND idempotency_key = ?").get(input.siteId, input.idempotencyKey) as Record<string, any> | null;
   if (existing) {
-    if (existing.site_id !== input.siteId) throw conflict("idempotency_key belongs to another tenant", "IDEMPOTENCY_CONFLICT");
     const lines = db.query("SELECT * FROM ledger_lines WHERE entry_id = ?").all(existing.id);
     return { entry: formatEntry(existing, lines), replayed: true };
   }

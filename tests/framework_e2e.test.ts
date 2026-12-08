@@ -7,6 +7,7 @@ import { createApp } from "../src/api/server";
 import { FixturePeyClient } from "../src/payments/fixture_pey";
 import { buildSiteCsp, isPrivateOrReservedIp, sanitizeAllowlistHtml, sanitizeSafeCss } from "../src/core/sanitize";
 import { applyOps, compileDocumentToHtml, migrateSpecToDocument, validateDocument } from "../src/commerce/document";
+import { safeImageUrl, validateSpec } from "../src/commerce/sitegen";
 import { computeOrderQuote } from "../src/commerce/quote";
 import { loadTemplateRegistry, TEMPLATE_SCHEMA } from "../src/commerce/templates";
 import { ComponentRegistry, COMPONENT_SCHEMA } from "../src/framework/components";
@@ -96,10 +97,63 @@ describe("Security Hardening: Allowlist HTML, CSS escapes, Strict Hash CSP, SSRF
     expect(csp).toContain("script-src 'sha256-");
     expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
     expect(csp).not.toMatch(/img-src[^;]*\shttp:\s/);
+    expect(csp).toContain("img-src 'self' https: data:;");
+    expect(csp).not.toMatch(/img-src[^;]*(localhost|127\.0\.0\.1)/);
 
     const htmlNoScripts = `<!doctype html><html><body><h1>Editorial</h1></body></html>`;
     const cspNone = buildSiteCsp(htmlNoScripts);
     expect(cspNone).toContain("script-src 'none'");
+  });
+
+  test("publishable images reject loopback, private, credential-bearing, and plain HTTP URLs", () => {
+    const unsafe = [
+      "http://images.example.test/photo.jpg",
+      "http://localhost:8787/action",
+      "https://localhost/action",
+      "https://localhost./action",
+      "https://shop.localhost/action",
+      "https://127.0.0.1/action",
+      "https://127.1/action",
+      "https://0177.0.0.1/action",
+      "https://0x7f000001/action",
+      "https://2130706433/action",
+      "https://[::1]/action",
+      "https://[0:0:0:0:0:0:0:1]/action",
+      "https://[::ffff:127.0.0.1]/action",
+      "https://192.168.1.10/action",
+      "https://user:pass@images.example.test/photo.jpg",
+    ];
+    for (const url of unsafe) {
+      expect(() => safeImageUrl(url, "image_url")).toThrow();
+      expect(() => sanitizeAllowlistHtml(`<img src="${url}" alt="x">`, "custom_block.html")).toThrow();
+    }
+
+    expect(safeImageUrl("https://images.example.test/photo.jpg", "image_url")).toBe("https://images.example.test/photo.jpg");
+    expect(safeImageUrl("https://[2606:4700:4700::1111]/photo.jpg", "image_url")).toContain("[2606:4700:4700::1111]");
+    expect(safeImageUrl("/media/med_0123456789abcdefghijklmnop.png", "image_url")).toBe("/media/med_0123456789abcdefghijklmnop.png");
+    expect(sanitizeAllowlistHtml('<img src="https://images.example.test/photo.jpg" alt="x">')).toContain(
+      'src="https://images.example.test/photo.jpg"',
+    );
+    expect(sanitizeAllowlistHtml('<img src="/media/med_0123456789abcdefghijklmnop.png" alt="x">')).toContain(
+      'src="/media/med_0123456789abcdefghijklmnop.png"',
+    );
+
+    const spec = validateSpec({ name: "Safe images", theme: "clean-commerce", contact: {}, faq: [] });
+    const doc = migrateSpecToDocument(spec);
+    const hero = doc.root.children?.find((node) => node.type === "hero");
+    expect(hero).toBeDefined();
+    hero!.props.image_url = "https://127.0.0.1/action";
+    expect(() => compileDocumentToHtml(doc, spec, [], "/tienda/safe-images")).toThrow();
+    hero!.props.image_url = "https://images.example.test/photo.jpg";
+    expect(compileDocumentToHtml(doc, spec, [], "/tienda/safe-images")).toContain('src="https://images.example.test/photo.jpg"');
+    expect(() =>
+      compileDocumentToHtml(
+        doc,
+        spec,
+        [{ sku: "A", name: "A", description: "", category: "", price_cents: 100, image_url: "https://[::1]/action" }],
+        "/tienda/safe-images",
+      ),
+    ).toThrow();
   });
 
   test("SSRF IP guard blocks loopback, link-local, metadata, RFC1918, and IPv6 private ranges", () => {

@@ -2,6 +2,7 @@ import { DELEGATE_SCOPES, HUMAN_ONLY, mintToken, requireScope, SCOPES, type Prin
 import { appendEvent } from "../core/audit";
 import type { DB } from "../core/db";
 import { conflict, forbidden, int, invalid, newId, nowIso, str } from "../core/util";
+import { issueAiGenerationGrantInTx, parseAiGenerationGrantLimits } from "../commerce/ai_generation";
 
 const HUMAN_SCOPES: Scope[] = [...SCOPES];
 
@@ -36,11 +37,20 @@ export function mintAgentToken(db: DB, p: Principal, body: Record<string, unknow
     scopes.push(s as Scope);
   }
   if (scopes.some((s) => HUMAN_ONLY.has(s))) throw forbidden("agent tokens cannot hold human-only scopes");
+  const generationRequest = body.ai_generation;
+  if (scopes.includes("ai:generate") && (generationRequest === null || typeof generationRequest !== "object" || Array.isArray(generationRequest))) {
+    throw invalid("ai_generation is required when requesting ai:generate");
+  }
+  if (!scopes.includes("ai:generate") && generationRequest !== undefined) throw invalid("ai_generation requires the ai:generate scope");
+  const generation = scopes.includes("ai:generate") ? (generationRequest as Record<string, unknown>) : null;
+  const generationSiteId = generation ? str(generation, "site_id", { max: 64 }) : null;
+  const generationLimits = generation ? parseAiGenerationGrantLimits(generation) : null;
   const ttlS = int(body, "ttl_s", { min: 60, max: 30 * 86400, optional: true }) || undefined;
   return db.transaction(() => {
     const tok = mintToken(db, p.userId, scopes, providerId, str(body, "label", { max: 60, optional: true }) || "agent", { kind: "agent", ttlS });
+    const generationGrant = generationSiteId && generationLimits ? issueAiGenerationGrantInTx(db, p, generationSiteId, tok.id, generationLimits) : null;
     appendEvent(db, { actor: p.userId, type: "token.agent_minted", entity: "provider", entityId: providerId, data: { token_id: tok.id, scopes, expires_at: tok.expires_at } });
-    return { token: tok.token, token_id: tok.id, provider_id: providerId, scopes, kind: tok.kind, expires_at: tok.expires_at };
+    return { token: tok.token, token_id: tok.id, provider_id: providerId, scopes, kind: tok.kind, expires_at: tok.expires_at, ...(generationGrant ? { ai_generation_grant: generationGrant } : {}) };
   }).immediate();
 }
 

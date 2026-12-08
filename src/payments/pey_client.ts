@@ -49,11 +49,17 @@ export interface RegisterBankAccountInput {
   name: string;
   clabe: string;
   entity: "BUSINESS" | "PERSON";
+  taxId?: string;
 }
 
 export interface PeyBankAccount {
   id: string;
   codiStatus: "PENDING" | "PROCESSING" | "ACTIVE" | "ERROR";
+  alias?: string;
+  name?: string;
+  clabe?: string;
+  entity?: "BUSINESS" | "PERSON";
+  taxId?: string;
   errorMessage?: string;
 }
 
@@ -185,7 +191,7 @@ export class HttpPeyClient implements PeyClient {
     const r = await this.req(
       "POST",
       "/bank-account",
-      { alias: i.alias, name: i.name, clabe: i.clabe, entity: i.entity },
+      { alias: i.alias, name: i.name, clabe: i.clabe, entity: i.entity, ...(i.taxId ? { taxId: i.taxId } : {}) },
       true,
     );
     if (r.status !== 200 && r.status !== 201) {
@@ -194,6 +200,11 @@ export class HttpPeyClient implements PeyClient {
     return {
       id: String(r.json.id),
       codiStatus: (r.json.codiStatus as PeyBankAccount["codiStatus"]) ?? "PENDING",
+      ...(typeof r.json.alias === "string" ? { alias: r.json.alias } : {}),
+      ...(typeof r.json.name === "string" ? { name: r.json.name } : {}),
+      ...(typeof r.json.clabe === "string" ? { clabe: r.json.clabe } : {}),
+      ...(r.json.entity === "BUSINESS" || r.json.entity === "PERSON" ? { entity: r.json.entity } : {}),
+      ...(typeof r.json.taxId === "string" ? { taxId: r.json.taxId } : {}),
       ...(r.json.errorMessage ? { errorMessage: String(r.json.errorMessage) } : {}),
     };
   }
@@ -205,6 +216,11 @@ export class HttpPeyClient implements PeyClient {
     return {
       id: String(r.json.id),
       codiStatus: (r.json.codiStatus as PeyBankAccount["codiStatus"]) ?? "PENDING",
+      ...(typeof r.json.alias === "string" ? { alias: r.json.alias } : {}),
+      ...(typeof r.json.name === "string" ? { name: r.json.name } : {}),
+      ...(typeof r.json.clabe === "string" ? { clabe: r.json.clabe } : {}),
+      ...(r.json.entity === "BUSINESS" || r.json.entity === "PERSON" ? { entity: r.json.entity } : {}),
+      ...(typeof r.json.taxId === "string" ? { taxId: r.json.taxId } : {}),
       ...(r.json.errorMessage ? { errorMessage: String(r.json.errorMessage) } : {}),
     };
   }

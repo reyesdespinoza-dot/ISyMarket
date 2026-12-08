@@ -22,8 +22,15 @@ El servidor aplica esto en `payoutRoute`:
 | Ruta | Condición | Destino del dinero |
 |---|---|---|
 | `OWN_ACCOUNT` | el beneficiario del contrato es el usuario `PEY_ACCOUNT_OWNER_HANDLE` (titular de la cuenta pey) | la cuenta CoDi ligada a la API key |
-| `PLATFORM_5_4` | `PEY_PLATFORM_AUTHORIZED_5_4=1` (sólo con la autorización escrita) **y** `payout_accounts` del proveedor `ACTIVE` y `owner_verified` | `bankAccountId` del propio proveedor |
+| `PLATFORM_5_4` | autorización escrita, cuenta `ACTIVE` y prueba vigente que liga nombre legal, RFC, tipo de entidad y huella de CLABE de Pey con el KYC verificado por el operador de la plataforma | `bankAccountId` exacto incluido en esa prueba |
 | cualquier otra | — | **rechazado** `409 PAYOUT_NOT_ELIGIBLE` |
+
+`ACTIVE` sólo demuestra que la cuenta puede recibir CoDi; nunca demuestra titularidad. En vivo,
+`POST .../payout-account/refresh` consulta la cuenta completa a Pey y sólo marca `owner_verified`
+cuando todos sus campos coinciden con `PEY_PROVIDER_KYC_JSON`. La base guarda una prueba SHA-256
+ligada al proveedor, al `bankAccountId` y al KYC vigente, no la CLABE ni el RFC completos. Un ID de
+cuenta introducido directamente queda sin verificar hasta superar la misma comparación. El modo
+`fixture` conserva la simulación de §5.4 sin KYC porque nunca mueve dinero real.
 
 Para la demo A del hackatón: el proveedor que cobra es la Integradora (ruta `OWN_ACCOUNT`).
 
@@ -47,8 +54,10 @@ Las mismas reglas, aplicadas a `orders`/`order_payments` (`src/commerce/orders.t
   envía precios.
 - Ruta de cobro: `payoutRoute` sobre el **dueño de la tienda**. Si no es el titular de la cuenta Pey
   (`PEY_ACCOUNT_OWNER_HANDLE`) ni tiene ruta §5.4 autorizada, no hay cobro (`409 PAYOUT_NOT_ELIGIBLE`).
-- Métodos: `QR` (`POST /codi/qr`), `PN` (`POST /codi/pn`, caja: push al celular del cliente) y `LINK`
-  (tarjeta: `POST /payment-link/create`, sólo `OWN_ACCOUNT` y con URL pública https).
+- Métodos públicos: `QR` (`POST /codi/qr`) y `LINK` (tarjeta: `POST /payment-link/create`, sólo
+  `OWN_ACCOUNT` y con URL pública https). `PN` (`POST /codi/pn`) requiere un comerciante autenticado
+  con `payment:write` y se usa desde caja para enviar el push al celular del cliente; el token anónimo
+  de un pedido no autoriza contactar un número.
 - Pagado sólo con webhook firmado + `GET /transaction/{id}` `PAID` con importe exacto + (QR)
   transacción listada en `GET /transaction/codi/qr/{IDC}` o (LINK) `GET /payment-link/{id}` coherente.
   Webhook falso, importe distinto o segundo pago ⇒ nunca `PAID` (`tests/commerce.test.ts`).
@@ -69,12 +78,19 @@ PEY_MODE=live
 PEY_API_KEY=…                 # sólo variable de entorno; nunca en repo, logs, ISyMem ni MCP
 PEY_WEBHOOK_SECRET=whsec_…    # del portal pey, al registrar el webhook
 PEY_ACCOUNT_OWNER_HANDLE=…    # handle ISyMarket de la Integradora (titular de la cuenta pey)
+PEY_PLATFORM_AUTHORIZED_5_4=1 # sólo después de autorización escrita de pey/Koshi
+PEY_PROVIDER_KYC_JSON='{"prv_…":{"legal_name":"…","tax_id":"…","entity":"PERSON","clabe":"…"}}'
 PEY_QR_EXPIRATION_S=900
 ISYMARKET_DB=/data/isymarket-live.sqlite   # base distinta de la de fixture
 ```
+La entrada KYC se crea fuera del alcance del comerciante a partir de documentación verificada. Al
+arrancar, la CLABE se valida y se reduce a SHA-256; el JSON completo permanece sólo en variables de
+entorno. Cambiar cualquier campo invalida las pruebas guardadas hasta una nueva consulta a Pey.
+
 1. `PEY_API_KEY=… bun run scripts/pey_live_check.ts`: **sólo lectura** (`GET /transaction/api-key`), confirma que la key autentica. No crea nada ni cobra.
 2. Exponer `POST /v1/webhooks/pey` por HTTPS público (despliegue, o túnel `cloudflared` para la prueba) y registrar esa URL en el portal pey (un webhook por API key).
-3. Primer cobro real de $1.00 MXN o menos **sólo con autorización explícita del operador**, evidencia en `evidence/payments/`.
+3. Registrar la cuenta y ejecutar `POST /v1/providers/:id/payout-account/refresh`; si falta un campo remoto o no coincide con el KYC, la ruta §5.4 falla cerrada.
+4. Primer cobro real de $1.00 MXN o menos **sólo con autorización explícita del operador**, evidencia en `evidence/payments/`.
 
 ## No documentado por pey (riesgos)
 Idempotencia de peticiones, política de reintentos de webhooks, nombres de cabeceras de firma (asumidos los de la spec Standard Webhooks; el ejemplo de pey sólo muestra `webhook-id` y `webhook-signature`), significado de `payableId`, cuotas de rate limit, montos máximos de QR. La página `/docs/types/` devuelve 404.

@@ -4,6 +4,7 @@ import { verifyChain } from "../src/core/audit";
 import { canonical, sha256Hex } from "../src/core/util";
 import { FixturePeyClient } from "../src/payments/fixture_pey";
 import { handlePeyWebhook, pinPaymentsMode, type PaymentsConfig } from "../src/payments/payments";
+import { parseProviderPayoutKyc, provePayoutOwnership, resolvePayoutEligibility } from "../src/payments/payout_policy";
 import { signStandardWebhook, verifyStandardWebhook } from "../src/payments/standard_webhooks";
 import { activeContract, harness } from "./helpers";
 
@@ -53,6 +54,7 @@ test("QR happy path: accepted -> QR -> signed webhook -> pey says PAID -> CONFIR
   const qr = env.pey.qrs.get(p.json.pey_qr_id)!;
   expect(qr.metadata).toEqual({ payment_request_id: p.json.id, contract_id: s.contractId, contract_version: "1", terms_hash: s.termsHash });
   expect(qr.expirationS).toBeGreaterThanOrEqual(360);
+  expect(env.h.db.query("SELECT COUNT(*) AS n FROM events WHERE type = 'payment.request_ready' AND entity_id = ?").get(s.contractId)).toEqual({ n: 1 });
 
   const hook = env.pey.payQr(p.json.pey_qr_id, SECRET);
   const r = await post(env, hook);
@@ -65,6 +67,8 @@ test("QR happy path: accepted -> QR -> signed webhook -> pey says PAID -> CONFIR
   expect(rc.json.receipt.pey.transaction_id).toBe(hook.transactionId);
   expect(sha256Hex(canonical(rc.json.receipt))).toBe(rc.json.receipt_sha256);
   expect(rc.json.receipt.live).toBe(false);
+  expect(env.h.db.query("SELECT status FROM webhook_receipts WHERE webhook_id = ?").get(hook.headers.get("webhook-id"))).toEqual({ status: "PROCESSED" });
+  expect(env.h.db.query("SELECT COUNT(*) AS n FROM events WHERE type = 'webhook.processed' AND entity_id = ?").get(hook.headers.get("webhook-id"))).toEqual({ n: 1 });
   expect(verifyChain(env.h.db).ok).toBe(true);
 });
 
@@ -184,8 +188,11 @@ test("payment gates: only after acceptance, only the buyer, one open request, on
   env.cfg.platformAuthorized = true;
   env.h.db.query("INSERT INTO payout_accounts (provider_id, pey_bank_account_id, holder_name, clabe_last4, codi_status, owner_verified, updated_at) VALUES (?,?,?,?,?,?,?)").run(s.providerId, "01BANKACCT", "Ana", "5713", "PENDING", 1, "x");
   expect((await s.buyer.call("POST", `/v1/contracts/${s.contractId}/payments`, {})).json.error.code).toBe("PAYOUT_NOT_ELIGIBLE");
-  // pey's bank.account.updated webhook activates it
-  expect((await post(env, env.pey.webhook({ type: "bank.account.updated", bankAccountId: "01BANKACCT", codiStatus: "ACTIVE" }, SECRET))).status).toBe(200);
+  // pey's bank.account.updated webhook activates it and records the state plus receipt audit.
+  const bankHook = env.pey.webhook({ type: "bank.account.updated", bankAccountId: "01BANKACCT", codiStatus: "ACTIVE" }, SECRET);
+  expect((await post(env, bankHook)).status).toBe(200);
+  expect(env.h.db.query("SELECT status FROM webhook_receipts WHERE webhook_id = ?").get(bankHook.headers.get("webhook-id"))).toEqual({ status: "PROCESSED" });
+  expect(env.h.db.query("SELECT COUNT(*) AS n FROM events WHERE type = 'provider.payout_account_webhook_updated' AND entity_id = ?").get(s.providerId)).toEqual({ n: 1 });
   const ok = await s.buyer.call("POST", `/v1/contracts/${s.contractId}/payments`, {});
   expect(ok.json.payout_route).toBe("PLATFORM_5_4");
   expect(env.pey.qrs.get(ok.json.pey_qr_id)!.bankAccountId).toBe("01BANKACCT");
@@ -193,6 +200,49 @@ test("payment gates: only after acceptance, only the buyer, one open request, on
   const again = await s.buyer.call("POST", `/v1/contracts/${s.contractId}/payments`, {});
   expect(again.json.id).toBe(ok.json.id); // same open request, no second QR
   expect(env.pey.qrs.size).toBe(1);
+});
+
+test("live platform payouts require an exact KYC-bound ownership proof", async () => {
+  const env = setup({ platformAuthorized: true });
+  const seller = await env.h.user("verified_merchant");
+  const provider = (await seller.call("POST", "/v1/providers", { kind: "HUMAN", display_name: "Comercio Verificado" })).json;
+  const payoutKyc = parseProviderPayoutKyc(JSON.stringify({
+    [provider.id]: {
+      legal_name: "Comercio Verificado",
+      tax_id: "XAXX010101000",
+      entity: "PERSON",
+      clabe: "012180001234567899",
+    },
+  }));
+  const livePolicy = { ...env.cfg, mode: "live" as const, accountOwnerHandle: null, payoutKyc };
+  const verifiedRemote = {
+    id: "BA_VERIFIED",
+    codiStatus: "ACTIVE" as const,
+    name: "Comercio Verificado",
+    taxId: "XAXX010101000",
+    entity: "PERSON" as const,
+    clabe: "012180001234567899",
+  };
+
+  env.h.db.query("INSERT INTO payout_accounts (provider_id, pey_bank_account_id, holder_name, clabe_last4, codi_status, owner_verified, updated_at) VALUES (?,?,?,?,?,1,?)")
+    .run(provider.id, "BA_ATTACKER", "Third Party", "5713", "ACTIVE", "x");
+  expect(resolvePayoutEligibility(env.h.db, livePolicy, seller.id, provider.id).eligible).toBe(false);
+  expect(provePayoutOwnership(livePolicy, provider.id, "BA_ATTACKER", verifiedRemote)).toBeNull();
+  expect(provePayoutOwnership(livePolicy, provider.id, verifiedRemote.id, { ...verifiedRemote, name: "Third Party" })).toBeNull();
+  expect(provePayoutOwnership(livePolicy, provider.id, verifiedRemote.id, { ...verifiedRemote, taxId: "XEXX010101000" })).toBeNull();
+  expect(provePayoutOwnership(livePolicy, provider.id, verifiedRemote.id, { ...verifiedRemote, clabe: "012180015826225713" })).toBeNull();
+  expect(provePayoutOwnership(livePolicy, provider.id, verifiedRemote.id, { ...verifiedRemote, taxId: undefined })).toBeNull();
+
+  const proof = provePayoutOwnership(livePolicy, provider.id, verifiedRemote.id, verifiedRemote)!;
+  env.h.db.query("UPDATE payout_accounts SET ownership_proof = ? WHERE provider_id = ?").run(proof, provider.id);
+  expect(resolvePayoutEligibility(env.h.db, livePolicy, seller.id, provider.id).eligible).toBe(false);
+
+  env.h.db.query("UPDATE payout_accounts SET pey_bank_account_id = ? WHERE provider_id = ?").run(verifiedRemote.id, provider.id);
+  expect(resolvePayoutEligibility(env.h.db, livePolicy, seller.id, provider.id)).toEqual({
+    eligible: true,
+    route: "PLATFORM_5_4",
+    bankAccountId: verifiedRemote.id,
+  });
 });
 
 test("pey failures: rejection allows retry; lost response blocks a second QR, and a later webhook adopts it", async () => {
@@ -206,10 +256,15 @@ test("pey failures: rejection allows retry; lost response blocks a second QR, an
   expect(r2.json.status).toBe("UNKNOWN");
   const r3 = await s.buyer.call("POST", `/v1/contracts/${s.contractId}/payments`, {});
   expect(r3.json.id).toBe(r2.json.id); // does not risk a duplicate charge
-  // pey actually created the QR (we never saw the response); its webhook carries our metadata
-  const qr = await env.pey.createQr({ amountCents: 45000, concept: "ISyMarket", expirationS: 900, numRef: "2", metadata: { payment_request_id: r2.json.id } });
+  // pey actually created the QR (we never saw the response); its webhook carries our complete binding.
+  const metadata = { payment_request_id: r2.json.id, contract_id: s.contractId, contract_version: "1", terms_hash: s.termsHash };
+  const unbound = await env.pey.createQr({ amountCents: 45000, concept: "ISyMarket", expirationS: 900, numRef: "2", metadata: { payment_request_id: r2.json.id } });
+  expect((await post(env, env.pey.payQr(unbound.id, SECRET))).json.matched).toBe(false);
+  expect((await s.buyer.call("GET", `/v1/payments/${r2.json.id}`)).json.status).toBe("UNKNOWN");
+  const qr = await env.pey.createQr({ amountCents: 45000, concept: "ISyMarket", expirationS: 900, numRef: "2", metadata });
   expect((await post(env, env.pey.payQr(qr.id, SECRET))).json.outcome).toBe("CONFIRMED");
   expect((await s.buyer.call("GET", `/v1/payments/${r2.json.id}`)).json.status).toBe("CONFIRMED");
+  expect(env.h.db.query("SELECT COUNT(*) AS n FROM events WHERE type = 'payment.request_recovered' AND entity_id = ?").get(s.contractId)).toEqual({ n: 1 });
 });
 
 test("pey unreachable during verification: webhook answers 500 and the redelivery is processed", async () => {
