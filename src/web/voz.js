@@ -16,10 +16,33 @@ export function voiceSupported() {
 }
 
 /**
+ * Onda de voz: barras que laten cuando alguien habla (el micrófono escucha o
+ * CoDIA dicta). Es el «confeti» reinterpretado como frecuencia viva.
+ * El navegador no expone el volumen real ni del micrófono (Web Speech) ni de la
+ * voz sintetizada, así que la amplitud es una animación: lee como frecuencia,
+ * no calcula una. {@link voiceWave} devuelve { el, setLive }.
+ */
+export function voiceWave({ bars = 9 } = {}) {
+  const el = document.createElement("div");
+  el.className = "dz-wave";
+  el.setAttribute("aria-hidden", "true");
+  for (let i = 0; i < bars; i++) {
+    const b = document.createElement("i");
+    b.style.setProperty("--i", String(i));
+    el.append(b);
+  }
+  return {
+    el,
+    setLive(on) { el.classList.toggle("live", !!on); },
+    stop() {},
+  };
+}
+
+/**
  * Botón «Hablar» que dicta a un input/textarea y dispara "input" al terminar.
  * Devuelve null si el navegador no soporta reconocimiento de voz.
  */
-export function voiceButton(target, { lang = "es-MX", append = false } = {}) {
+export function voiceButton(target, { lang = "es-MX", append = false, wave } = {}) {
   if (!REC || !target) return null;
   let rec = null;
   const btn = document.createElement("button");
@@ -48,9 +71,10 @@ export function voiceButton(target, { lang = "es-MX", append = false } = {}) {
       target.value = append ? `${String(target.value || "").trim()} ${said}`.trim() : said;
       target.dispatchEvent(new Event("input", { bubbles: true }));
     };
-    rec.onend = () => { rec = null; setLabel(false); };
+    rec.onend = () => { rec = null; setLabel(false); wave?.setLive(false); };
     rec.onerror = rec.onend;
     setLabel(true);
+    wave?.setLive(true);
     try { rec.start(); } catch { rec = null; setLabel(false); }
   });
   return btn;

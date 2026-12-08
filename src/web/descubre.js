@@ -3,7 +3,7 @@
 // Compatible con el copy aprobado (sección 14 del plan); sin jerga de trámite.
 
 import { allCategoryChoices, findCategoryByText, prohibitedMatch } from "./taxonomy.js";
-import { voiceButton } from "./voz.js";
+import { voiceButton, voiceSupported, voiceWave } from "./voz.js";
 import { BUTTON_SIZE_OPTIONS, STYLE_OPTIONS, generateSku, renderLocalPreviewHtml, slugifyStoreName } from "./facil_logic.js";
 import {
   BREATH_AFTER,
@@ -384,7 +384,8 @@ function renderQuestion() {
       class: "dz-input",
       type: "text",
       value: a.what || "",
-      placeholder: q.placeholder || "",
+      // barra vacía: sin texto predefinido. Hablar es el camino principal.
+      placeholder: "",
       "aria-label": q.title,
       autofocus: true,
       oninput: (e) => {
@@ -398,10 +399,12 @@ function renderQuestion() {
       onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); next(); } },
     });
     wrap.append(input);
-    const mic = voiceButton(input);
+    const wave = voiceSupported() ? voiceWave() : null;
+    const mic = voiceButton(input, { wave });
     if (mic) {
-      wrap.append(mic);
-      wrap.append(h("p", { class: "dz-voice-hint meta" }, "¿Prefieres decirlo? Toca «Hablar» y cuéntalo."));
+      const micRow = h("div", { class: "dz-voice-row" }, wave ? wave.el : null, mic);
+      wrap.append(micRow);
+      if (state.autoMic) { state.autoMic = false; mic.click(); }
     }
     wrap.append(h("div", { id: "dz-suggestions" }));
     if (state.qError) wrap.append(h("p", { class: "dz-qerror" }, state.qError));
@@ -495,14 +498,24 @@ function turn(node) {
 }
 
 function renderEntry() {
+  const canVoice = voiceSupported();
+  const wave = canVoice ? voiceWave() : null;
+  const startTalking = () => {
+    state.screen = "q"; state.qIndex = 0; state.autoMic = true; render();
+  };
   const box = h("section", { class: "dz-entry" },
     h("h1", {}, WIZARD_ENTRY.title),
     h("p", { class: "lead" }, WIZARD_ENTRY.lead),
-    h("span", { class: "note" }, `☕ ${WIZARD_ENTRY.note}`),
+    wave ? wave.el : null,
     h("div", { class: "dz-resume" },
-      h("button", { class: "btn primary big", type: "button", onclick: () => { state.screen = "q"; state.qIndex = 0; render(); } }, WIZARD_ENTRY.cta),
+      canVoice
+        ? h("button", { class: "dz-talk", type: "button", onclick: startTalking },
+            h("span", { class: "dz-talk-mic" }, "🎙"), WIZARD_ENTRY.talk || "Háblame")
+        : null,
+      h("button", { class: "btn ghost", type: "button", onclick: () => { state.screen = "q"; state.qIndex = 0; render(); } }, WIZARD_ENTRY.cta),
       h("a", { class: "btn ghost", href: "/facil" }, "Ya tenía una tienda en proceso"),
     ),
+    h("span", { class: "note" }, `☕ ${WIZARD_ENTRY.note}`),
   );
   $("#dz-app").replaceChildren(box);
 }

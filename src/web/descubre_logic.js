@@ -13,7 +13,8 @@ export const WIZARD_ENTRY = {
   title: "¿Y si armamos tu tienda?",
   lead: "Te pregunto como en la banqueta: siete cosas rápidas y con eso te armo tu página.",
   note: "Nada se publica hasta que tú digas.",
-  cta: "Vamos",
+  cta: "Prefiero escribir",
+  talk: "Háblame",
   again: "Empezar de nuevo",
   resume: "Retomar donde iba",
 };
