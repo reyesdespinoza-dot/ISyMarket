@@ -1,7 +1,7 @@
 import { requireScope, type Principal } from "../core/auth";
 import { appendEvent } from "../core/audit";
 import type { DB } from "../core/db";
-import { canonical, conflict, invalid, MarketError, newId, notFound, nowIso, sha256Hex } from "../core/util";
+import { canonical, conflict, forbidden, invalid, MarketError, newId, notFound, nowIso, sha256Hex } from "../core/util";
 import { actsForProvider } from "../market/catalog";
 import { mxnToCents, PeyError, type PeyClient, type PeyTransaction } from "../payments/pey_client";
 import type { PaymentsConfig } from "../payments/payments";
@@ -603,9 +603,10 @@ export async function refreshOrder(db: DB, cfg: PaymentsConfig, orderId: string,
   return getOrder(db, orderId, who);
 }
 
-/** Merchant cancels an unpaid order. A confirmed payment can never be cancelled here. */
+/** A human merchant cancels an unpaid order. A confirmed payment can never be cancelled here. */
 export function cancelOrder(db: DB, p: Principal, orderId: string) {
-  requireScope(p, "site:write");
+  if (p.kind !== "human" || p.agentProviderId) throw forbidden("only a human merchant may cancel orders");
+  requireScope(p, "payment:write");
   return db.transaction(() => {
     const o = loadOrder(db, orderId);
     if (canSee(db, o, { principal: p }) !== "MERCHANT") throw notFound("order not found");

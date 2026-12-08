@@ -197,9 +197,17 @@ test("cancel: the session stops and its token is revoked at once", async () => {
     return reply(null, [call("site_get", {})]);
   };
   const r = await s.u.call("POST", `/v1/sites/${s.siteId}/agent-sessions`, { backend: "nim", task: "algo lento" });
+  const delegated = await s.u.call("POST", "/v1/tokens/delegate", {});
+  const delegate = h.client(delegated.json.token);
+  expect((await delegate.call("GET", `/v1/sites/${s.siteId}/agent-sessions`)).status).toBe(403);
+  expect((await delegate.call("GET", `/v1/agent-sessions/${r.json.id}`)).status).toBe(403);
+  expect((await delegate.call("POST", `/v1/agent-sessions/${r.json.id}/cancel`)).status).toBe(403);
+  expect(h.db.query("SELECT revoked_at FROM api_tokens WHERE label = 'workbench'").get()).toEqual({ revoked_at: null });
   const c = await s.u.call("POST", `/v1/agent-sessions/${r.json.id}/cancel`);
   expect(c.status).toBe(201);
   expect(h.db.query("SELECT revoked_at FROM api_tokens WHERE label = 'workbench'").get()).not.toEqual({ revoked_at: null });
+  const audit = h.db.query("SELECT actor, data FROM events WHERE type = 'agent.session_cancel_requested' AND entity_id = ?").get(s.siteId) as { actor: string; data: string };
+  expect([audit.actor, JSON.parse(audit.data).session_id]).toEqual([s.u.id, r.json.id]);
   release();
   await finish(r.json.id);
   expect((await s.u.call("GET", `/v1/agent-sessions/${r.json.id}`)).json.status).toBe("CANCELLED");
