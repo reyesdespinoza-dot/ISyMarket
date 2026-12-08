@@ -12,6 +12,7 @@ import {
 } from "../commerce/design_engine";
 import { getSiteDocument, patchSiteDocument, type DocumentOp } from "../commerce/document";
 import { buildVersion, getSite, uploadSiteMedia } from "../commerce/sites";
+import { releaseAiGeneration, reserveAiGeneration, type AiGenerationReservation } from "../commerce/ai_generation";
 import { applyTemplateToSite, recommendTemplates } from "../commerce/templates";
 
 /*
@@ -223,19 +224,25 @@ export async function runStudioOrchestrator(db: DB, p: Principal, siteId: string
       // Poll revocation too: CLI/MCP sessions may live in another process.
       const request = new AbortController();
       const timer = setInterval(() => { try { checkActive(); } catch { request.abort(); } }, 100);
+      let reservation: AiGenerationReservation | null = null;
       let gen: Awaited<ReturnType<typeof tryGenerateFluxImage>>;
       try {
+        reservation = reserveAiGeneration(db, p, siteId);
         gen = await tryGenerateFluxImage(brief.prompt, nimKey, fetchImpl, input.signal ? AbortSignal.any([request.signal, input.signal]) : request.signal);
-      } finally { clearInterval(timer); }
-      checkActive();
-      if (gen.ok) {
-        try {
+        checkActive();
+        if (gen.ok) {
           checkActive();
-          const uploaded = uploadSiteMedia(db, p, siteId, {
-            bytes: new Uint8Array(Buffer.from(gen.b64, "base64")),
-            filename: `orch-${brief.target_role}-${Date.now()}.${gen.ext}`,
-            role: brief.target_role,
-          });
+          const uploaded = uploadSiteMedia(
+            db,
+            p,
+            siteId,
+            {
+              bytes: new Uint8Array(Buffer.from(gen.b64, "base64")),
+              filename: `orch-${brief.target_role}-${Date.now()}.${gen.ext}`,
+              role: brief.target_role,
+            },
+            { aiGenerationLeaseId: reservation.id },
+          );
           brief.status = "GENERATED";
           brief.url = uploaded.url;
           brief.media_id = uploaded.id;
@@ -262,15 +269,23 @@ export async function runStudioOrchestrator(db: DB, p: Principal, siteId: string
             target_sku: brief.target_sku,
             target_role: brief.target_role,
           });
-        } catch (err) {
-          checkActive();
-          if (err instanceof MarketError && err.code === "REVISION_CONFLICT") throw err;
+        } else {
+          brief.status = "PLACEHOLDER";
+          brief.note = `FLUX no disponible (${gen.error}); listo para pegar desde Gemini`;
+        }
+      } catch (err) {
+        checkActive();
+        if (err instanceof MarketError && err.code === "REVISION_CONFLICT") throw err;
+        if (err instanceof MarketError && (err.code === "AI_GENERATION_NOT_AUTHORIZED" || err.code === "AI_GENERATION_QUOTA" || err.code === "FORBIDDEN")) {
+          brief.status = "PLACEHOLDER";
+          brief.note = "Generación NIM no autorizada o sin presupuesto; listo para pegar desde Gemini";
+        } else {
           brief.status = "FAILED";
           brief.note = (err as Error).message.slice(0, 120);
         }
-      } else {
-        brief.status = "PLACEHOLDER";
-        brief.note = `FLUX no disponible (${gen.error}); listo para pegar desde Gemini`;
+      } finally {
+        clearInterval(timer);
+        if (reservation) releaseAiGeneration(db, p, reservation);
       }
     } else {
       brief.status = "PLACEHOLDER";

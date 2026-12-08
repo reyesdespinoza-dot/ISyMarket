@@ -14,6 +14,7 @@ export const SCOPES = [
   "provider:write",
   "token:write",
   "site:write",
+  "ai:generate",
   "site:publish",
 ] as const;
 export type Scope = (typeof SCOPES)[number];

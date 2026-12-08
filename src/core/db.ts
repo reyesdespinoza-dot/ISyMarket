@@ -378,7 +378,7 @@ CREATE TABLE IF NOT EXISTS site_deploys (
   created_at  TEXT NOT NULL
 );
 -- Agent workbench: one agent run on one site, started by its merchant. The agent works through a
--- short-lived agent token (site:write only); publishing stays human. Events are the visible log.
+-- short-lived token; AI generation is separately budgeted and publishing stays human.
 CREATE TABLE IF NOT EXISTS agent_sessions (
   id          TEXT PRIMARY KEY,
   site_id     TEXT NOT NULL REFERENCES sites(id),
@@ -434,6 +434,57 @@ CREATE TABLE IF NOT EXISTS site_media (
   created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS site_media_site ON site_media(site_id, created_at);
+-- Paid image generation is independently delegated and durably budgeted. A broad site:write
+-- token is never sufficient to create a lease or persist provider output.
+CREATE TABLE IF NOT EXISTS ai_generation_grants (
+  id                    TEXT PRIMARY KEY,
+  token_id              TEXT NOT NULL REFERENCES api_tokens(id),
+  site_id               TEXT NOT NULL REFERENCES sites(id),
+  principal_id          TEXT NOT NULL REFERENCES users(id),
+  max_generations       INTEGER NOT NULL CHECK (max_generations BETWEEN 1 AND 20),
+  max_spend_microusd    INTEGER NOT NULL CHECK (max_spend_microusd > 0),
+  max_media_bytes       INTEGER NOT NULL CHECK (max_media_bytes > 0),
+  max_media_objects     INTEGER NOT NULL CHECK (max_media_objects BETWEEN 1 AND 20),
+  used_generations      INTEGER NOT NULL DEFAULT 0 CHECK (used_generations >= 0),
+  used_spend_microusd   INTEGER NOT NULL DEFAULT 0 CHECK (used_spend_microusd >= 0),
+  used_media_bytes      INTEGER NOT NULL DEFAULT 0 CHECK (used_media_bytes >= 0),
+  used_media_objects    INTEGER NOT NULL DEFAULT 0 CHECK (used_media_objects >= 0),
+  created_by            TEXT NOT NULL REFERENCES users(id),
+  created_at            TEXT NOT NULL,
+  expires_at            TEXT NOT NULL,
+  revoked_at            TEXT
+);
+CREATE INDEX IF NOT EXISTS ai_generation_grants_token_site ON ai_generation_grants(token_id, site_id, expires_at);
+CREATE TABLE IF NOT EXISTS ai_generation_usage (
+  window_day       TEXT NOT NULL,
+  scope_kind       TEXT NOT NULL CHECK (scope_kind IN ('principal','site','global')),
+  scope_id         TEXT NOT NULL,
+  generations     INTEGER NOT NULL DEFAULT 0 CHECK (generations >= 0),
+  spend_microusd  INTEGER NOT NULL DEFAULT 0 CHECK (spend_microusd >= 0),
+  PRIMARY KEY (window_day, scope_kind, scope_id)
+);
+CREATE TABLE IF NOT EXISTS ai_generation_leases (
+  id                    TEXT PRIMARY KEY,
+  grant_id              TEXT NOT NULL REFERENCES ai_generation_grants(id),
+  token_id              TEXT NOT NULL REFERENCES api_tokens(id),
+  principal_id          TEXT NOT NULL REFERENCES users(id),
+  site_id               TEXT NOT NULL REFERENCES sites(id),
+  spend_microusd        INTEGER NOT NULL CHECK (spend_microusd > 0),
+  reserved_media_bytes  INTEGER NOT NULL CHECK (reserved_media_bytes > 0),
+  created_at            TEXT NOT NULL,
+  expires_at            TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ai_generation_leases_active ON ai_generation_leases(expires_at, principal_id, site_id);
+CREATE TABLE IF NOT EXISTS ai_generation_media (
+  media_id       TEXT PRIMARY KEY REFERENCES site_media(id) DEFERRABLE INITIALLY DEFERRED,
+  grant_id       TEXT NOT NULL REFERENCES ai_generation_grants(id),
+  principal_id   TEXT NOT NULL REFERENCES users(id),
+  site_id        TEXT NOT NULL REFERENCES sites(id),
+  bytes          INTEGER NOT NULL CHECK (bytes > 0),
+  created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ai_generation_media_site ON ai_generation_media(site_id, created_at);
+CREATE INDEX IF NOT EXISTS ai_generation_media_principal ON ai_generation_media(principal_id, created_at);
 -- Visual Document Engine: single source of truth for editable site documents, revisions & undo/redo
 CREATE TABLE IF NOT EXISTS site_documents (
   site_id           TEXT PRIMARY KEY REFERENCES sites(id),

@@ -81,7 +81,7 @@ test("fixture agent edits the draft and builds a preview; nothing is published; 
   expect(site.published_version).toBeNull();
   expect((await s.u.call("GET", `/v1/sites/${s.siteId}/versions`)).json.length).toBe(1);
   const tok = h.db.query("SELECT kind, scopes, revoked_at, provider_id FROM api_tokens WHERE label = 'workbench'").get() as any;
-  expect([tok.kind, JSON.parse(tok.scopes), tok.revoked_at !== null, tok.provider_id]).toEqual(["agent", ["site:write"], true, s.providerId]);
+  expect([tok.kind, JSON.parse(tok.scopes), tok.revoked_at !== null, tok.provider_id]).toEqual(["agent", ["site:write", "ai:generate"], true, s.providerId]);
   const audit = h.db.query("SELECT type FROM events WHERE type LIKE 'agent.%' ORDER BY rowid").all();
   expect(audit).toEqual([{ type: "agent.session_started" }, { type: "agent.session_finished" }]);
   expect((await s.u.call("GET", `/v1/sites/${s.siteId}/agent-sessions`)).json[0].status).toBe("DONE");

@@ -7,6 +7,7 @@ import { BuildError, builderSocket, materializeSite } from "./build";
 import { HostingError, LocalHosting, type HostingProvider } from "./hosting";
 import { buildAppFiles, safeImageUrl, siteText, validateSpec, validSlug, type ProductRow, type ProductVariantGroup, type SiteSpec } from "./sitegen";
 import { assertVersionAssetsAllowed, validateImageBinary } from "./assets";
+import { assertSiteMediaCapacityInTx, consumeAiGenerationMediaInTx } from "./ai_generation";
 import {
   DOCUMENT_COMPILER_VERSION,
   ASSET_ROLES,
@@ -211,7 +212,13 @@ const MIME_TO_EXT: Record<string, "png" | "jpg" | "webp"> = {
 };
 
 /** Upload a merchant-owned photo (PNG/JPEG/WebP, magic-byte checked, max 5MB) bound to this site. */
-export function uploadSiteMedia(db: DB, p: Principal, siteId: string, input: { bytes: Uint8Array; filename?: string; declaredMime?: string; role?: string }) {
+export function uploadSiteMedia(
+  db: DB,
+  p: Principal,
+  siteId: string,
+  input: { bytes: Uint8Array; filename?: string; declaredMime?: string; role?: string },
+  options: { aiGenerationLeaseId?: string } = {},
+) {
   requireScope(p, "site:write");
   const s = loadSite(db, siteId);
   requireOwner(db, p, s);
@@ -223,6 +230,10 @@ export function uploadSiteMedia(db: DB, p: Principal, siteId: string, input: { b
   return db.transaction(() => {
     const id = newId("med");
     const now = nowIso();
+    if (options.aiGenerationLeaseId) {
+      consumeAiGenerationMediaInTx(db, p, siteId, options.aiGenerationLeaseId, id, info.bytes);
+    }
+    assertSiteMediaCapacityInTx(db, p, siteId, info.bytes);
     db.query(
       `INSERT INTO site_media (id, site_id, filename, role, mime, bytes, sha256, content, uploaded_by, created_at)
        VALUES (?,?,?,?,?,?,?,?,?,?)`,
