@@ -491,9 +491,14 @@ CREATE TABLE IF NOT EXISTS orders (
   created_by      TEXT REFERENCES users(id),            -- the cashier for POS; NULL for anonymous online orders
   customer_id     TEXT REFERENCES customer_accounts(id),-- whose tab this posts to (NULL = anonymous / cash sale)
   due_at          TEXT,                                 -- optional promise date; a word, never money state
+  reservation_expires_at TEXT,                          -- ONLINE inventory hold; NULL for merchant-accepted POS orders
+  inventory_costs TEXT NOT NULL DEFAULT '[]',            -- immutable unit-cost snapshot, booked only after verified payment
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS orders_reservation_expiry
+  ON orders(site_id, reservation_expires_at)
+  WHERE channel = 'ONLINE' AND status = 'OPEN' AND paid_cents = 0;
 CREATE TABLE IF NOT EXISTS order_payments (
   id                 TEXT PRIMARY KEY,
   order_id           TEXT NOT NULL REFERENCES orders(id),
@@ -590,6 +595,23 @@ CREATE TABLE IF NOT EXISTS merchant_offers (
 );
 CREATE INDEX IF NOT EXISTS merchant_offers_provider ON merchant_offers(provider_id, site_id);
 CREATE INDEX IF NOT EXISTS merchant_offers_gtin ON merchant_offers(site_id, gtin);
+-- Anonymous checkout holds are explicit, expiring state. stock_qty represents immediately
+-- available units while HELD; only COMMITTED rows become append-only SALE movements.
+CREATE TABLE IF NOT EXISTS order_inventory_reservations (
+  order_id   TEXT NOT NULL REFERENCES orders(id),
+  site_id    TEXT NOT NULL REFERENCES sites(id),
+  offer_id   TEXT NOT NULL REFERENCES merchant_offers(id),
+  sku        TEXT NOT NULL,
+  qty        INTEGER NOT NULL CHECK (qty > 0),
+  status     TEXT NOT NULL CHECK (status IN ('HELD','COMMITTED','RELEASED')),
+  expires_at TEXT NOT NULL,
+  actor      TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (order_id, offer_id)
+);
+CREATE INDEX IF NOT EXISTS order_inventory_reservations_expiry
+  ON order_inventory_reservations(site_id, status, expires_at);
 CREATE TABLE IF NOT EXISTS inventory_movements (
   id              TEXT PRIMARY KEY,
   site_id         TEXT NOT NULL REFERENCES sites(id),
@@ -746,6 +768,17 @@ function migrate(db: DB) {
     if (!orderCols.includes("customer_id")) db.exec("ALTER TABLE orders ADD COLUMN customer_id TEXT");
     if (!orderCols.includes("due_at")) db.exec("ALTER TABLE orders ADD COLUMN due_at TEXT");
     if (!orderCols.includes("paid_cents")) db.exec("ALTER TABLE orders ADD COLUMN paid_cents INTEGER NOT NULL DEFAULT 0");
+    if (!orderCols.includes("reservation_expires_at")) {
+      db.exec("ALTER TABLE orders ADD COLUMN reservation_expires_at TEXT");
+      // Legacy anonymous OPEN orders already consumed stock as SALE. Give each unpaid order a
+      // bounded lifetime, preserving a longer in-flight payment deadline when one exists.
+      db.exec(`UPDATE orders SET reservation_expires_at = COALESCE(
+        (SELECT MAX(p.expires_at) FROM order_payments p
+         WHERE p.order_id = orders.id AND p.status IN ('CREATING','REQUESTED','AWAITING_BANK','UNKNOWN')),
+        strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+15 minutes'))
+        WHERE channel = 'ONLINE' AND status = 'OPEN' AND paid_cents = 0`);
+    }
+    if (!orderCols.includes("inventory_costs")) db.exec("ALTER TABLE orders ADD COLUMN inventory_costs TEXT NOT NULL DEFAULT '[]'");
     // Abonos (P0, FASE 2): the one-open index used to include CONFIRMED, which allowed at most one
     // settled payment per order. A tab paid in parts needs any number of CONFIRMED rows, so the old
     // index must go; SCHEMA recreates it below with CONFIRMED excluded from the open set.

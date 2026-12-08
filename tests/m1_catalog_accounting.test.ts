@@ -198,6 +198,65 @@ describe("M1: CatalogEngine gates (CAT-01..CAT-06)", () => {
     expect(() => db.query("UPDATE inventory_movements SET delta = 999").run()).toThrow(/append-only/);
   }, 30_000);
 
+  test("anonymous inventory holds expire, while verified payment commits sale and accounting once", async () => {
+    const { db, call, auth, makeMerchant } = setup();
+    const m = await makeMerchant("danny", "reservas-seguras");
+    await call(
+      "POST",
+      `/v1/sites/${m.site.id}/offers`,
+      { sku: "UNICA", name: "Pieza única", price_cents: 5000, cost_cents: 3000, track_inventory: true, stock_qty: 1 },
+      auth(m.u.token),
+    );
+    await call("POST", `/v1/sites/${m.site.id}/publish`, {}, auth(m.u.token));
+
+    const abandoned = await call("POST", "/v1/public/stores/reservas-seguras/orders", { items: [{ sku: "UNICA", qty: 1 }] });
+    expect(abandoned.status).toBe(201);
+    expect((db.query("SELECT COUNT(*) AS n FROM inventory_movements WHERE reason = 'SALE' AND ref_id = ?").get(abandoned.json.order.id) as { n: number }).n).toBe(0);
+    expect((db.query("SELECT COUNT(*) AS n FROM ledger_entries WHERE ref_type = 'order' AND ref_id = ?").get(abandoned.json.order.id) as { n: number }).n).toBe(0);
+
+    const past = new Date(Date.now() - 1000).toISOString();
+    db.query("UPDATE orders SET reservation_expires_at = ? WHERE id = ?").run(past, abandoned.json.order.id);
+    db.query("UPDATE order_inventory_reservations SET expires_at = ? WHERE order_id = ?").run(past, abandoned.json.order.id);
+
+    // A legitimate checkout sweeps the abandoned hold atomically before claiming the same unit.
+    const paidOrder = await call("POST", "/v1/public/stores/reservas-seguras/orders", { items: [{ sku: "UNICA", qty: 1 }] });
+    expect(paidOrder.status).toBe(201);
+    expect((db.query("SELECT status FROM orders WHERE id = ?").get(abandoned.json.order.id) as { status: string }).status).toBe("CANCELLED");
+    expect((db.query("SELECT status FROM order_inventory_reservations WHERE order_id = ?").get(abandoned.json.order.id) as { status: string }).status).toBe("RELEASED");
+    expect((db.query("SELECT COUNT(*) AS n FROM events WHERE type = 'order.expired' AND entity_id = ?").get(abandoned.json.order.id) as { n: number }).n).toBe(1);
+    expect((db.query("SELECT stock_qty FROM merchant_offers WHERE site_id = ? AND sku = 'UNICA'").get(m.site.id) as { stock_qty: number }).stock_qty).toBe(0);
+    expect((db.query("SELECT COUNT(*) AS n FROM inventory_movements WHERE reason = 'SALE' AND ref_id = ?").get(paidOrder.json.order.id) as { n: number }).n).toBe(0);
+    expect((db.query("SELECT COUNT(*) AS n FROM ledger_entries WHERE ref_id = ?").get(paidOrder.json.order.id) as { n: number }).n).toBe(0);
+
+    await call("POST", `/v1/orders/${paidOrder.json.order.id}/pay`, { method: "QR" }, { "x-order-token": paidOrder.json.order_token });
+    const settled = await call("POST", `/v1/dev/fixture/orders/${paidOrder.json.order.id}/pay`, {}, auth(m.u.token));
+    expect(settled.json.order.status).toBe("PAID");
+    expect((db.query("SELECT status FROM order_inventory_reservations WHERE order_id = ?").get(paidOrder.json.order.id) as { status: string }).status).toBe("COMMITTED");
+    expect((db.query("SELECT COUNT(*) AS n FROM inventory_movements WHERE reason = 'SALE' AND ref_id = ?").get(paidOrder.json.order.id) as { n: number }).n).toBe(1);
+    expect(
+      (db.query("SELECT kind FROM ledger_entries WHERE ref_id = ? ORDER BY kind").all(paidOrder.json.order.id) as Array<{ kind: string }>).map((r) => r.kind),
+    ).toEqual(["COGS", "ORDER_BOOKED", "PAYMENT_SIMULATED"]);
+
+    await call(
+      "POST",
+      `/v1/sites/${m.site.id}/inventory/adjust`,
+      { sku: "UNICA", delta: 1, reason: "RESTOCK", idempotency_key: "restock-after-paid" },
+      auth(m.u.token),
+    );
+    const paymentExpiry = await call("POST", "/v1/public/stores/reservas-seguras/orders", { items: [{ sku: "UNICA", qty: 1 }] });
+    await call("POST", `/v1/orders/${paymentExpiry.json.order.id}/pay`, { method: "QR" }, { "x-order-token": paymentExpiry.json.order_token });
+    db.query("UPDATE orders SET reservation_expires_at = ? WHERE id = ?").run(past, paymentExpiry.json.order.id);
+    db.query("UPDATE order_inventory_reservations SET expires_at = ? WHERE order_id = ?").run(past, paymentExpiry.json.order.id);
+    db.query("UPDATE order_payments SET expires_at = ? WHERE order_id = ?").run(past, paymentExpiry.json.order.id);
+    const expired = await call("POST", `/v1/orders/${paymentExpiry.json.order.id}/refresh`, {}, { "x-order-token": paymentExpiry.json.order_token });
+    expect(expired.json.status).toBe("CANCELLED");
+    expect((db.query("SELECT status FROM order_payments WHERE order_id = ?").get(paymentExpiry.json.order.id) as { status: string }).status).toBe("EXPIRED");
+    expect((db.query("SELECT status FROM order_inventory_reservations WHERE order_id = ?").get(paymentExpiry.json.order.id) as { status: string }).status).toBe("RELEASED");
+    await call("POST", `/v1/orders/${paymentExpiry.json.order.id}/refresh`, {}, { "x-order-token": paymentExpiry.json.order_token });
+    expect((db.query("SELECT stock_qty FROM merchant_offers WHERE site_id = ? AND sku = 'UNICA'").get(m.site.id) as { stock_qty: number }).stock_qty).toBe(1);
+    expect((db.query("SELECT COUNT(*) AS n FROM events WHERE type = 'order.expired' AND entity_id = ?").get(paymentExpiry.json.order.id) as { n: number }).n).toBe(1);
+  });
+
   test("CAT-05 & CAT-06: cross-tenant IDOR blocked (404) and invalid currency/price rejected", async () => {
     const { call, auth, makeMerchant } = setup();
     const m1 = await makeMerchant("danny", "tienda-t1");
@@ -252,13 +311,13 @@ describe("M1: AccountingEngine gates (LED-01..LED-06)", () => {
     expect(s1.cost_coverage).toBe("COMPLETE");
     expect(s1.disclaimer).toContain("No constituye contabilidad fiscal");
 
-    // Order 2: UNKNOWN x1 = $30.00 (stays OPEN => receivable = $30.00, gross_profit MUST be null!)
+    // Order 2: an unpaid anonymous hold is not revenue, receivable, COGS, or cost coverage.
     await call("POST", "/v1/public/stores/libro-mx/orders", { items: [{ sku: "UNKNOWN", qty: 1 }] });
     const s2 = (await call("GET", `/v1/sites/${m.site.id}/accounting/summary`, undefined, auth(m.u.token))).json;
-    expect(s2.metrics.ordered_cents).toBe(8000);
-    expect(s2.metrics.receivable_cents).toBe(3000);
-    expect(s2.metrics.gross_profit_cents).toBeNull();
-    expect(s2.cost_coverage).toBe("PARTIAL");
+    expect(s2.metrics.ordered_cents).toBe(5000);
+    expect(s2.metrics.receivable_cents).toBe(0);
+    expect(s2.metrics.gross_profit_cents).toBe(3000);
+    expect(s2.cost_coverage).toBe("COMPLETE");
 
     // Expense (idempotent replay) + compensating reversal
     const exp1 = await call("POST", `/v1/sites/${m.site.id}/accounting/expenses`, { amount_cents: 1200, memo: "=Bolsas papel", idempotency_key: "exp-1" }, auth(m.u.token));
