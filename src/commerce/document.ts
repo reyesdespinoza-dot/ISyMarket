@@ -1199,8 +1199,15 @@ export function compileDocumentToHtml(
   spec: SiteSpec,
   products: ProductRow[],
   orderPath: string,
-  opts: { editorNonce?: string; animations?: "subtle" | "none" } = {},
+  opts: { editorNonce?: string; animations?: "subtle" | "none"; allowTrustedDemoImages?: boolean } = {},
 ): string {
+  if (spec.logo_url) safeImageUrl(spec.logo_url, "logo_url");
+  for (const [i, url] of extractDocumentAssetUrls(doc).entries()) safeImageUrl(url, `document.images[${i}]`);
+  for (const [i, product] of products.entries()) {
+    if (opts.allowTrustedDemoImages && typeof product.image_url === "string" && product.image_url.startsWith("data:image/svg+xml;base64,")) continue;
+    safeImageUrl(product.image_url, `products[${i}].image_url`);
+  }
+
   const tokenCss = Object.entries(doc.tokens)
     .map(([k, v]) => `--${k}:${v};`)
     .join("");

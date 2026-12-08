@@ -46,6 +46,35 @@ export function decodeHtmlEntities(input: string): string {
   });
 }
 
+/** Allow remote storefront images only over HTTPS and never from local/private literal hosts. */
+export function safeRemoteImageUrl(rawValue: string, field: string): string {
+  let u: URL;
+  try {
+    u = new URL(rawValue);
+  } catch {
+    throw invalid(`${field} must be an absolute https URL or /media/ upload path`);
+  }
+  if (u.protocol !== "https:") throw invalid(`${field} must use https or a /media/ upload path`);
+  if (u.username || u.password) throw invalid(`${field} must not contain credentials`);
+
+  const host = u.hostname.toLowerCase().replace(/\.+$/, "");
+  const ipHost = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  const ipVersion = isIP(ipHost);
+  const localName =
+    ipVersion === 0 &&
+    (!host.includes(".") ||
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host === "localhost.localdomain" ||
+      host.endsWith(".localhost.localdomain") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal"));
+  if (!host || localName || (ipVersion !== 0 && isPrivateOrReservedIp(ipHost))) {
+    throw invalid(`${field} must not target a local or private host`);
+  }
+  return u.toString();
+}
+
 function validateHtmlUrlAttr(attrName: string, rawValue: string, field: string): string {
   const decoded = decodeHtmlEntities(rawValue).replace(/[\u0000-\u0020\u007f]+/g, "").trim();
   if (!decoded) return "";
@@ -66,10 +95,7 @@ function validateHtmlUrlAttr(attrName: string, rawValue: string, field: string):
   // src
   if (/^\/media\/med_[0-9a-z]{26}\.(png|jpg|webp)$/.test(decoded)) return decoded;
   if (/^https:\/\//i.test(decoded)) {
-    try {
-      const u = new URL(decoded);
-      if (u.protocol === "https:") return u.toString();
-    } catch {}
+    return safeRemoteImageUrl(decoded, field);
   }
   throw invalid(`${field} contains an unsafe src URL`);
 }
@@ -286,7 +312,7 @@ export function buildSiteCsp(html: string, opts: { editorMode?: boolean } = {}):
   return (
     "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation; " +
     `default-src 'none'; script-src ${scriptSrc}; style-src 'unsafe-inline'; ` +
-    "img-src https: http://127.0.0.1:* http://localhost:* data:; font-src data:; " +
+    "img-src 'self' https: data:; font-src data:; " +
     "connect-src 'none'; form-action 'none'; frame-ancestors 'self'; base-uri 'none'"
   );
 }
@@ -308,7 +334,15 @@ export function isPrivateOrReservedIp(ipRaw: string): boolean {
     if (a >= 224) return true;
     return false;
   }
-  return isIP(ip) !== 6;
+  if (isIP(ip) !== 6) return true;
+  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
+  if (mappedHex) {
+    const hi = Number.parseInt(mappedHex[1]!, 16);
+    const lo = Number.parseInt(mappedHex[2]!, 16);
+    return isPrivateOrReservedIp(`${hi >>> 8}.${hi & 0xff}.${lo >>> 8}.${lo & 0xff}`);
+  }
+  if (/^fe[89ab][0-9a-f]:/.test(ip) || /^f[cd][0-9a-f]{2}:/.test(ip) || /^ff[0-9a-f]{2}:/.test(ip)) return true;
+  return false;
 }
 
 /** Validate a remote URL including DNS resolution to prevent SSRF / DNS rebinding. */
