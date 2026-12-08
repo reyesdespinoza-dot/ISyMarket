@@ -1130,6 +1130,8 @@ html.im-scroll-reveal .im-reveal.is-in {
 .cl-row .cl-and { display: grid; gap: 1px; min-width: 0; }
 .cl-row b { font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cl-balance { font-size: 1.1rem; font-weight: 600; font-variant-numeric: tabular-nums; justify-self: end; color: var(--ink); }
+/* «—» de saldo cero: la cifra manda; el cero es estado, no cantidad (tinta suave). */
+.cl-balance.cl-zero { color: var(--mute); font-weight: 500; }
 .cl-row .i-chev { color: var(--mute); }
 
 .cl-customer { display: grid; gap: var(--s-3); margin-top: var(--s-2); }

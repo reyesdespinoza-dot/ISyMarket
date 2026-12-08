@@ -1621,9 +1621,9 @@ async function clientelaTab(ctx) {
         h("button", { type: "button", "aria-pressed": String(filter === k), onclick: () => renderList(k) }, label, h("span", { class: "count" }, counts[k]))));
     fill(host, seg,
       rows.length ? h("div", { class: "cl-list" }, rows.map((c) => h("button", { type: "button", class: "cl-row", onclick: () => renderCustomer(c.id) },
-          h("span", { class: "cl-and" }, h("b", {}, c.display_name), h("span", { class: "meta" }, c.open_orders === 0 ? "Al corriente" : `${c.open_orders} ${c.open_orders === 1 ? "anotación" : "anotaciones"}`)),
+          h("span", { class: "cl-and" }, h("b", {}, c.display_name), h("span", { class: "meta" }, c.open_orders === 0 ? (c.outstanding_cents === 0 ? null : "Al corriente") : `${c.open_orders} ${c.open_orders === 1 ? "anotación" : "anotaciones"}`)),
           dueToday(c) ? h("span", { class: "chip warn" }, "Por cobrar hoy") : c.outstanding_cents === 0 ? h("span", { class: "chip ok" }, "Al corriente") : null,
-          h("span", { class: "cl-balance money" }, c.outstanding_cents ? fmtMoney(c.outstanding_cents) : "—"),
+          h("span", { class: "cl-balance money" + (c.outstanding_cents ? "" : " cl-zero") }, c.outstanding_cents ? fmtMoney(c.outstanding_cents) : "—"),
           icon("chev", "sm"))))
         : h("div", { class: "empty" }, icon("store", "lg"), h("b", {}, filter === "all" ? "Tu libreta está vacía" : "Nadie en este grupo"),
           h("span", {}, filter === "all" ? "Anota la primera venta a fiado desde «Caja y pedidos»: elige a la clienta y usa «Anotar en su cuenta»." : "Cambia el filtro para ver al resto."),
