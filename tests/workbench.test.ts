@@ -276,6 +276,22 @@ test("commerce MCP rejects a foreign site even for proposal and metadata tools",
   }
 });
 
+test("agent authority ends when its issuer no longer operates the provider", async () => {
+  const h = harness();
+  const a = await store(h);
+  const b = await store(h);
+  const minted = await a.u.call("POST", "/v1/tokens/agent", { provider_id: a.providerId, scopes: ["site:write"] });
+  const agent = h.client(minted.json.token);
+  expect((await agent.call("GET", `/v1/sites/${a.siteId}`)).status).toBe(200);
+  h.db.query("UPDATE providers SET operator_user_id = ? WHERE id = ?").run(b.u.id, a.providerId);
+  expect((await agent.call("GET", `/v1/sites/${a.siteId}`)).status).toBe(404);
+  const result = await agent.call("POST", "/mcp/commerce",
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "framework_list_profiles", arguments: { site_id: a.siteId } } },
+    { accept: "application/json, text/event-stream" });
+  expect(result.json.result.isError).toBe(true);
+  expect(result.json.result.structuredContent.error.code).toBe("NOT_FOUND");
+});
+
 // ---- operator-only CLIs (Codex / Claude Code), with a fake CLI that speaks to the REAL workbench MCP server
 for (const kind of ["codex", "claude-code"] as const) {
   test(`${kind}: official-CLI path over MCP, token via a file that is deleted, minimal env, no publish tool`, async () => {
