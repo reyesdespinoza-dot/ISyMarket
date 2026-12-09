@@ -317,6 +317,46 @@ test("low stock MCP reads only tracked offers and enforces tenant and input boun
   expect((await a.u.call("GET", `/v1/sites/${a.siteId}/offers/LOW`)).json.stock_qty).toBe(2);
 });
 
+test("inventory adjustments reject stale reviews and conflicting replays", async () => {
+  const h = harness();
+  const a = await store(h);
+  const b = await store(h);
+  const created = await a.u.call("POST", `/v1/sites/${a.siteId}/offers`, { sku: "REVIEW", name: "Producto", price_cents: 1000, track_inventory: true, stock_qty: 2 });
+  const revision = created.json.revision;
+  const path = `/v1/sites/${a.siteId}/inventory/adjust`;
+  const body = { sku: "REVIEW", delta: 3, reason: "RESTOCK", idempotency_key: "review-1", expected_stock: 2, expected_revision: revision };
+  expect((await b.u.call("POST", path, body)).status).toBe(404);
+  const first = await a.u.call("POST", path, body);
+  expect(first.status).toBe(201);
+  expect(first.json.movement.balance_after).toBe(5);
+  const replay = await a.u.call("POST", path, body);
+  expect(replay.json.replayed).toBe(true);
+  expect(replay.json.movement.id).toBe(first.json.movement.id);
+  const modified = await a.u.call("POST", path, { ...body, delta: 4 });
+  expect([modified.status, modified.json.error.code]).toEqual([409, "IDEMPOTENCY_CONFLICT"]);
+  const stale = await a.u.call("POST", path, { ...body, idempotency_key: "review-2" });
+  expect([stale.status, stale.json.error.code]).toEqual([409, "INVENTORY_STALE"]);
+  const invalid = await a.u.call("POST", path, { ...body, idempotency_key: "review-3", expected_revision: "1" });
+  expect(invalid.status).toBe(400);
+  const current = await a.u.call("GET", `/v1/sites/${a.siteId}/offers/REVIEW`);
+  expect(current.json.stock_qty).toBe(5);
+});
+
+test("inventory MCP preview is structured, read-only and tenant-scoped", async () => {
+  const h = harness();
+  const a = await store(h);
+  const b = await store(h);
+  const created = await a.u.call("POST", `/v1/sites/${a.siteId}/offers`, { sku: "PREVIEW", name: "Producto", price_cents: 1000, track_inventory: true, stock_qty: 2 });
+  const invoke = (siteId: string, args: Record<string, unknown>) => a.u.call("POST", "/mcp/commerce", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "inventory_preview_adjustment", arguments: { site_id: siteId, ...args } } }, { accept: "application/json, text/event-stream" });
+  const result = (await invoke(a.siteId, { sku: "PREVIEW", delta: 3 })).json.result;
+  expect(result.isError).toBe(false);
+  expect(result.structuredContent).toMatchObject({ status: "SUGGESTION", current_stock: 2, proposed_stock: 5, expected_revision: created.json.revision, requires_human_approval: true, persisted: false, executed: false });
+  expect((await invoke(a.siteId, { sku: "PREVIEW", delta: -3 })).json.result.isError).toBe(true);
+  expect((await invoke(a.siteId, { sku: "PREVIEW", delta: "3" })).json.result.isError).toBe(true);
+  expect((await invoke(b.siteId, { sku: "PREVIEW", delta: 3 })).json.result.isError).toBe(true);
+  expect((await a.u.call("GET", `/v1/sites/${a.siteId}/offers/PREVIEW`)).json.stock_qty).toBe(2);
+});
+
 // ---- operator-only CLIs (Codex / Claude Code), with a fake CLI that speaks to the REAL workbench MCP server
 for (const kind of ["codex", "claude-code"] as const) {
   test(`${kind}: official-CLI path over MCP, token via a file that is deleted, minimal env, no publish tool`, async () => {

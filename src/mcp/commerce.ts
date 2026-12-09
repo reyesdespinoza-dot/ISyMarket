@@ -29,6 +29,7 @@ export const READ_ONLY_WORKBENCH_TOOLS = new Set<string>([
   "catalog.get",
   "catalog.search",
   "inventory.list_low_stock",
+  "inventory.preview_adjustment",
   "catalog.propose_import",
   "catalog.propose_change",
   "accounting.summary",

@@ -15,7 +15,7 @@ import {
   reserveAiGeneration,
 } from "../commerce/ai_generation";
 import { THEMES } from "../commerce/sitegen";
-import { getMerchantOffer, listLowStock, listMerchantOffers, previewCsvImport, validateOfferInput } from "../commerce/catalog_engine";
+import { getMerchantOffer, listLowStock, listMerchantOffers, previewCsvImport, previewInventoryAdjustment, validateOfferInput } from "../commerce/catalog_engine";
 import { accountingSummary, listLedgerEntries, reconcileSiteLedger } from "../commerce/accounting";
 import { FixtureAssetProvider, getAsset, MAX_IMAGE_BYTES, OpenverseAssetProvider, searchAssetCandidates, WikimediaCommonsAssetProvider } from "../commerce/assets";
 import { getSiteDocument, patchSiteDocument, undoRedoSiteDocument } from "../commerce/document";
@@ -221,6 +221,12 @@ export const EXTENDED_WORKBENCH_TOOLS: ToolDef[] = [
     description: "List tracked offers at or below a chosen stock threshold, with pagination; does not change inventory.",
     parameters: obj({ threshold: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 200 }, offset: { type: "integer", minimum: 0 } }, ["threshold"]),
     run: (db, p, siteId, args) => listLowStock(db, p, siteId, args.threshold as number, (args.limit ?? 50) as number, (args.offset ?? 0) as number),
+  },
+  {
+    name: "inventory.preview_adjustment",
+    description: "Preview a stock adjustment against current tracked inventory; no mutation, reservation, or approval is created.",
+    parameters: obj({ sku: { type: "string" }, delta: { type: "integer" } }, ["sku", "delta"]),
+    run: (db, p, siteId, args) => previewInventoryAdjustment(db, p, siteId, args.sku as string, args.delta as number),
   },
   {
     name: "catalog.get",
