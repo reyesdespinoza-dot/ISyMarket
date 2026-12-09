@@ -63,7 +63,9 @@ async function tour(name: string, viewport: { width: number; height: number }) {
   const shot = async (n: string, p: Page = page) => { await p.waitForTimeout(900); const f = `${name}_${n}.png`; await p.screenshot({ path: join(out, f), fullPage: true }); shots.push(f); };
   await page.goto(base + "/"); await shot("1_market");
   await page.getByRole("button", { name: "Mi negocio" }).first().click(); await shot("2_business");
-  await page.getByText("la-espiga").first().click(); await page.getByText("Taller del agente").first().waitFor(); await shot("3_site");
+  await page.getByRole("button", { name: "Abrir editor" }).click();
+  await page.getByRole("tab", { name: "Taller del agente" }).click();
+  await page.locator(".workbench").waitFor(); await shot("3_site");
   const shop = await ctx.newPage();
   shop.on("pageerror", (e) => errors.push(`${name} shop: ${e}`));
   await shop.goto(base + "/tienda/la-espiga"); await shot("4_store", shop);

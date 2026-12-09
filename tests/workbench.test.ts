@@ -214,6 +214,68 @@ test("cancel: the session stops and its token is revoked at once", async () => {
   expect((await s.u.call("POST", `/v1/agent-sessions/${r.json.id}/cancel`)).status).toBe(409);
 });
 
+test("late provider results after cancellation are discarded and large events stay readable", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const backend: AgentBackend = {
+    id: "fixture", model: "test", operatorOnly: false,
+    async run(ctx) {
+      ctx.emit("text", { text: "x".repeat(25_000) });
+      await gate;
+      ctx.emit("text", { text: "must not persist" });
+      return "late success";
+    },
+  };
+  const h = harness(undefined, { workbench: cfg([backend]) });
+  const s = await store(h);
+  const r = await s.u.call("POST", `/v1/sites/${s.siteId}/agent-sessions`, { backend: "fixture", task: "revisar inventario" });
+  expect(r.status).toBe(201);
+  expect(r.json.events.find((e: any) => e.kind === "text").data).toEqual({ truncated: true });
+  expect((await s.u.call("POST", `/v1/agent-sessions/${r.json.id}/cancel`)).status).toBe(201);
+  release();
+  await finish(r.json.id);
+  const done = (await s.u.call("GET", `/v1/agent-sessions/${r.json.id}`)).json;
+  expect(done.status).toBe("CANCELLED");
+  expect(done.result).toBe("");
+  expect(done.events.some((e: any) => e.data.text === "must not persist")).toBe(false);
+});
+
+test("session access is denied when the merchant no longer operates the site", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const backend: AgentBackend = { id: "fixture", model: "test", operatorOnly: false, run: async () => { await gate; return "ok"; } };
+  const h = harness(undefined, { workbench: cfg([backend]) });
+  const s = await store(h);
+  const other = await store(h);
+  const r = await s.u.call("POST", `/v1/sites/${s.siteId}/agent-sessions`, { backend: "fixture", task: "revisar inventario" });
+  h.db.query("UPDATE providers SET operator_user_id = ? WHERE id = ?").run(other.u.id, s.providerId);
+  expect((await s.u.call("GET", `/v1/agent-sessions/${r.json.id}`)).status).toBe(404);
+  expect((await s.u.call("POST", `/v1/agent-sessions/${r.json.id}/cancel`)).status).toBe(404);
+  expect((await other.u.call("GET", `/v1/agent-sessions/${r.json.id}`)).status).toBe(404);
+  release();
+  await finish(r.json.id);
+});
+
+test("commerce MCP rejects a foreign site even for proposal and metadata tools", async () => {
+  const h = harness();
+  const a = await store(h);
+  const b = await store(h);
+  const invoke = (siteId: string, name: string, args: Record<string, unknown>) => a.u.call(
+    "POST", "/mcp/commerce",
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { site_id: siteId, ...args } } },
+    { accept: "application/json, text/event-stream" },
+  );
+  const offer = { sku: "PASTOR", name: "Taco", price_cents: 1900 };
+  const own = await invoke(a.siteId, "catalog_propose_change", { offer });
+  expect(own.json.result.isError).toBe(false);
+  expect(own.json.result.structuredContent.mutated).toBe(false);
+  for (const [name, args] of [["catalog_propose_change", { offer }], ["framework_list_profiles", {}]] as const) {
+    const foreign = await invoke(b.siteId, name, args);
+    expect(foreign.json.result.isError).toBe(true);
+    expect(foreign.json.result.structuredContent.error.code).toBe("NOT_FOUND");
+  }
+});
+
 // ---- operator-only CLIs (Codex / Claude Code), with a fake CLI that speaks to the REAL workbench MCP server
 for (const kind of ["codex", "claude-code"] as const) {
   test(`${kind}: official-CLI path over MCP, token via a file that is deleted, minimal env, no publish tool`, async () => {

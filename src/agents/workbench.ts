@@ -725,6 +725,8 @@ export async function callTool(db: DB, authz: string, siteId: string, name: stri
     const p = authenticate(db, authz); // re-checked on every call: revocation and expiry apply mid-session
     actor = p.userId;
     requireScope(p, "site:write");
+    const site = db.query("SELECT provider_id FROM sites WHERE id = ?").get(siteId) as { provider_id: string } | null;
+    if (!site || !actsForProvider(db, p, site.provider_id)) throw notFound("site not found");
     const result = await tool.run(db, p, siteId, args as Record<string, unknown>, capabilities, context);
     db.transaction(() =>
       appendEvent(db, {
@@ -1317,9 +1319,11 @@ export function availableBackends(db: DB, p: Principal, cfg: WorkbenchConfig | u
 }
 
 function addEvent(db: DB, sessionId: string, kind: string, data: Record<string, unknown>) {
+  const encoded = JSON.stringify(data);
+  const stored = encoded.length <= 20_000 ? encoded : JSON.stringify({ truncated: true });
   db.transaction(() => {
     const seq = ((db.query("SELECT max(seq) AS s FROM agent_events WHERE session_id = ?").get(sessionId) as { s: number | null }).s ?? 0) + 1;
-    db.query("INSERT INTO agent_events (session_id, seq, kind, data, at) VALUES (?,?,?,?,?)").run(sessionId, seq, kind, JSON.stringify(data).slice(0, 20_000), nowIso());
+    db.query("INSERT INTO agent_events (session_id, seq, kind, data, at) VALUES (?,?,?,?,?)").run(sessionId, seq, kind, stored, nowIso());
   }).immediate();
 }
 
@@ -1384,7 +1388,7 @@ export function startSession(db: DB, p: Principal, cfg: WorkbenchConfig | undefi
     capabilities,
     modelOverride: chosenModel !== backend.model ? chosenModel : undefined,
     signal: ac.signal,
-    emit: (kind, data) => addEvent(db, id, kind, data),
+    emit: (kind, data) => { if (!ac.signal.aborted) addEvent(db, id, kind, data); },
     countCall: () => {
       calls++;
       db.query("UPDATE agent_sessions SET tool_calls = ? WHERE id = ?").run(calls, id);
@@ -1396,6 +1400,7 @@ export function startSession(db: DB, p: Principal, cfg: WorkbenchConfig | undefi
     let result = "";
     try {
       result = await backend.run(ctx);
+      if (ac.signal.aborted) { status = "CANCELLED"; result = ""; }
     } catch (e) {
       status = ac.signal.aborted ? "CANCELLED" : "FAILED";
       result = e instanceof MarketError ? `${e.code}: ${e.message}` : "internal error";
@@ -1428,6 +1433,8 @@ function loadSession(db: DB, p: Principal, id: string) {
   // Someone else's session is "not found", never "forbidden".
   if (!s || s.user_id !== p.userId || p.agentProviderId) throw notFound("session not found");
   requireHumanSessionAccess(p);
+  const site = db.query("SELECT provider_id FROM sites WHERE id = ?").get(s.site_id) as { provider_id: string } | null;
+  if (!site || !actsForProvider(db, p, site.provider_id)) throw notFound("session not found");
   return s;
 }
 
