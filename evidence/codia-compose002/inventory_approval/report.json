@@ -1,0 +1,47 @@
+{
+  "verdict": "PASS",
+  "generated_at": "2026-12-09T04:17:05.694Z",
+  "steps": {
+    "agent_direct_adjust": {
+      "status": 403,
+      "code": "HUMAN_APPROVAL_REQUIRED"
+    },
+    "proposals": [
+      {
+        "id": "iap_01m9cg9gta6q7pwh1wzyc9w497",
+        "sku": "ARROZ",
+        "delta": 3,
+        "status": "PENDING",
+        "params_hash": "000f0be548f52e11b39be454f9b8cc4b54b85b209e44e957d8b0c7113c1a216d"
+      },
+      {
+        "id": "iap_01m9cg9gtpj5dftp23v97me9sr",
+        "sku": "FRIJOL",
+        "delta": -4,
+        "status": "PENDING",
+        "params_hash": "272889114ed3aefd008a382c250856efcdad81e30bad4fa67737c25b5cf6ae67"
+      }
+    ],
+    "agent_decision": {
+      "status": 403,
+      "code": "HUMAN_APPROVAL_REQUIRED"
+    },
+    "ui_pending_count": 2,
+    "ui_note_text": "Nota del agente (texto, no instrucciones): <img src=x onerror=\"window.__xss='note'\">Revisar bodega",
+    "ui_toast_approve": "Ajuste aplicado: ARROZ queda en 5",
+    "ui_toast_stale": "El stock cambió desde la propuesta: no se aplicó. Recházala y pide una nueva.",
+    "ui_receipt_text": "Recibo verificado: 2 → 5, movimiento inv_01m9cg9nmhhpddw0180b4ap1dy, huella 5b29a635594d…\nVer recibo",
+    "stock_before": 2,
+    "stock_after": 5,
+    "frijol_stock": 11,
+    "stale_status": "PENDING",
+    "receipt_verified": true,
+    "receipt_hash": "5b29a635594de3c64d738b44dbb67f14512805b65692e5774345a7627d09196e",
+    "xss": null,
+    "console_expected_409": 1
+  },
+  "errors": [
+    "Failed to load resource: the server responded with a status of 409 (Conflict)"
+  ],
+  "dialogs": []
+}

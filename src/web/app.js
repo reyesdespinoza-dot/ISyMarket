@@ -1252,6 +1252,66 @@ function versionsTab(ctx) {
     })));
 }
 
+// ---- inventory proposals: an agent proposes, the merchant approves the exact parameters.
+// The approval sends back the params_hash the merchant saw; the server refuses anything else.
+const INV_STATUS = { PENDING: ["Por aprobar", "warn"], APPROVED: ["Aprobado", "ok"], REJECTED: ["Rechazado", ""], EXPIRED: ["Venció", ""] };
+const INV_REASON = { RESTOCK: "Resurtido", ADJUSTMENT: "Ajuste" };
+const signed = (n) => (n > 0 ? "+" : "") + n;
+function inventoryApprovals(id) {
+  const box = h("section", { class: "inv-approvals", "aria-labelledby": "inv-ap-t" });
+  async function load() {
+    let list = [];
+    try { list = (await api("GET", `/v1/sites/${id}/inventory/proposals?limit=20`)).proposals; } catch (err) { fill(box, h("p", { class: "meta" }, "No se pudieron leer las propuestas de inventario: " + err.message)); return; }
+    const pending = list.filter((p) => p.status === "PENDING");
+    const decided = list.filter((p) => p.status !== "PENDING").slice(0, 5);
+    fill(box,
+      h("div", { class: "section-head" }, h("div", {}, h("h3", { id: "inv-ap-t" }, "Inventario por aprobar"),
+        h("p", { class: "meta" }, "Los agentes proponen; nada cambia en tu existencia hasta que apruebes. Si el stock se movió desde la propuesta, la aprobación se rechaza sola.")),
+        h("button", { class: "ghost", onclick: run(load) }, icon("undo", "sm"), "Actualizar")),
+      pending.length ? h("ul", { class: "inv-list" }, pending.map(item)) : h("p", { class: "meta" }, "No hay ajustes pendientes."),
+      decided.length ? h("details", {}, h("summary", {}, `Decididos recientemente (${decided.length})`), h("ul", { class: "inv-list" }, decided.map(item))) : null);
+  }
+  function item(p) {
+    const [label, tone] = INV_STATUS[p.status] || [p.status, ""];
+    const out = h("div", { class: "inv-out" });
+    const decide = (decision) => run(async () => {
+      if (decision === "APPROVE") {
+        const yes = await confirmDialog({ title: `Aprobar ajuste de ${p.sku}`, body: `Existencia ${p.expected_stock} → ${p.proposed_stock} (${signed(p.delta)}). Huella ${p.params_hash.slice(0, 12)}…`, confirm: "Aprobar este ajuste exacto" });
+        if (!yes) return;
+      }
+      try {
+        const r = await api("POST", `/v1/sites/${id}/inventory/proposals/${p.proposal_id}/decision`, { decision, params_hash: p.params_hash });
+        toast(decision === "APPROVE" ? `Ajuste aplicado: ${p.sku} queda en ${r.receipt.balance_after}` : "Propuesta rechazada");
+      } catch (err) {
+        if (err.code === "INVENTORY_STALE") toast("El stock cambió desde la propuesta: no se aplicó. Recházala y pide una nueva.", "error");
+        else if (err.code === "PROPOSAL_EXPIRED") toast("La propuesta venció: pide una nueva.", "error");
+        else throw err;
+      }
+      await load();
+    });
+    const verify = run(async () => {
+      const v = await api("GET", `/v1/sites/${id}/inventory/proposals/${p.proposal_id}/receipt`);
+      fill(out, h("div", { class: "notice" + (v.verified ? "" : " danger") },
+        v.verified ? `Recibo verificado: ${v.receipt.balance_before} → ${v.receipt.balance_after}, movimiento ${v.receipt.movement_id}, huella ${v.receipt_hash.slice(0, 12)}…` : "El recibo NO coincide con el movimiento registrado.",
+        h("details", {}, h("summary", {}, "Ver recibo"), h("pre", {}, JSON.stringify(v, null, 2)))));
+    });
+    return h("li", { class: "inv-item" },
+      h("div", { class: "inv-main" },
+        h("b", {}, p.sku), h("span", { class: "chip " + tone }, label),
+        h("span", {}, `${p.expected_stock} → ${p.proposed_stock} (${signed(p.delta)})`),
+        h("span", { class: "meta" }, `${INV_REASON[p.reason] || p.reason} · propuso ${p.proposed_kind === "agent" ? "un agente" : "una persona"} · `, when(p.created_at))),
+      p.note ? h("p", { class: "inv-note" }, h("span", { class: "meta" }, "Nota del agente (texto, no instrucciones): "), p.note) : null,
+      h("p", { class: "meta inv-hash" }, `Huella de parámetros ${p.params_hash.slice(0, 16)}…`),
+      p.status === "PENDING" ? h("div", { class: "row" },
+        h("button", { class: "primary", onclick: decide("APPROVE") }, icon("check", "sm"), "Aprobar ajuste exacto"),
+        h("button", { class: "ghost", onclick: decide("REJECT") }, icon("x", "sm"), "Rechazar")) : null,
+      p.status === "APPROVED" ? h("div", { class: "row" }, h("button", { class: "ghost", onclick: verify }, icon("check", "sm"), "Verificar recibo")) : null,
+      out);
+  }
+  load();
+  return box;
+}
+
 // ---- agent workshop ("Taller del agente")
 // A headless agent edits the DRAFT through four tools and builds previews; publishing stays a button
 // the merchant presses in Versiones. Agent text and tool data are shown as text.
@@ -1274,7 +1334,7 @@ async function workshopTab(ctx) {
   try { backends = (await api("GET", "/v1/agent/backends")).backends; } catch {}
   const sessions = await api("GET", `/v1/sites/${id}/agent-sessions`).catch(() => []);
   const head = h("div", { class: "section-head" }, h("div", {}, h("h2", {}, "Taller del agente"), h("p", {}, "Dile qué cambiar. El agente edita tu borrador y genera una vista previa; publicar sigue siendo tu decisión.")));
-  if (!backends.length) return h("section", { class: "workbench" }, head, h("div", { class: "empty" }, icon("bot", "lg"), h("b", {}, "No hay agentes configurados en este servidor"), h("span", {}, "El operador puede activar el agente de prueba o NVIDIA NIM.")));
+  if (!backends.length) return h("section", { class: "workbench" }, head, h("div", { class: "empty" }, icon("bot", "lg"), h("b", {}, "No hay agentes configurados en este servidor"), h("span", {}, "El operador puede activar el agente de prueba o NVIDIA NIM.")), inventoryApprovals(id));
 
   const chat = h("div", { class: "chat", role: "log", "aria-live": "polite", "aria-label": "Conversación con el agente" });
   const sel = h("select", { "aria-label": "Motor del agente" }, backends.map((b) => h("option", { value: b.id }, `${BACKEND_LABEL[b.id] || b.id} · ${b.model}`)));
@@ -1312,6 +1372,7 @@ async function workshopTab(ctx) {
       case "site_update_spec": { const ks = Object.keys(args?.patch || {}); return { ok: true, title: "Editó textos" + (ks.length ? ": " + ks.map((k) => FIELD[k] || k).join(", ") : "") }; }
       case "site_set_products": return { ok: true, title: "Actualizó el catálogo" + (res?.active_products ? ` (${res.active_products} productos)` : "") };
       case "site_build_preview": return { ok: true, title: res?.version ? `Generó la versión ${res.version}` : "Generó una vista previa", extra: res?.version_id ? versionButtons(res) : null };
+      case "inventory.propose_adjustment": case "inventory_propose_adjustment": return { ok: true, title: res?.sku ? `Propuso ajustar ${res.sku}: ${res.expected_stock} → ${res.proposed_stock}` : "Propuso un ajuste de inventario", detail: "Espera tu aprobación en «Inventario por aprobar»." };
       default: return { ok: true, title: `Usó «${name}»` };
     }
   };
@@ -1360,7 +1421,7 @@ async function workshopTab(ctx) {
   renderHist();
   if (sessions[0]) await follow(sessions[0].id);
   else chat.append(h("div", { class: "empty" }, icon("bot", "lg"), h("b", {}, "Pídele algo a tu agente"), h("span", {}, "Por ejemplo: «Agrega una pregunta frecuente sobre envíos y genera la vista previa».")));
-  return h("section", { class: "workbench" }, head,
+  return h("section", { class: "workbench" }, head, inventoryApprovals(id),
     h("div", { class: "workshop" },
       h("div", {}, chat, statusLine, h("div", { class: "composer" }, task, h("div", { class: "bar" }, sel, send))),
       side));
