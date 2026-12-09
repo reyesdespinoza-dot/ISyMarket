@@ -32,7 +32,11 @@ y sólo para demos del operador `ISYMARKET_AGENT_CODEX=1` / `ISYMARKET_AGENT_CLA
 operador abrió con su login oficial y no se instalan en la imagen.
 
 Pon un proxy TLS delante (Caddy, nginx) y define `ISYMARKET_PUBLIC_URL=https://…` (necesario para
-ligas de pago con tarjeta). Variables de Pey: `docs/PAYMENTS.md`. Secretos en `.env` (ignorado por
+ligas de pago con tarjeta). Detrás de ese proxy define también `ISYMARKET_TRUST_PROXY=1`: sin él, todas
+las peticiones llegan con la IP del proxy y los límites por IP se comparten entre todos los clientes
+(30 intentos de token fallidos de cualquiera bloquean con 429 a todos, comerciantes incluidos). Con él,
+la IP es la entrada **más a la derecha** de `X-Forwarded-For`, la que añade el proxy; lo de la
+izquierda lo controla el cliente. No lo actives si no hay un proxy tuyo delante. Variables de Pey: `docs/PAYMENTS.md`. Secretos en `.env` (ignorado por
 git y por `.dockerignore`), nunca en la imagen.
 
 ## Contenedor único

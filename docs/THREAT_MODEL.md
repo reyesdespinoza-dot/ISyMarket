@@ -51,7 +51,7 @@ Matriz S01–S15 con evidencia: `evidence/security/2026-12-02/MATRIX.md`. Fase 4
 | T26 | Pago doble o de importe distinto al mismo QR | `EXTRA` + `payment_anomalies`, una sola `SETTLEMENT` por solicitud (índice único) | VERIFIED `› webhook replay…`, `› wrong amount` |
 | T27 | Retención de datos bancarios del pagador | sólo hash del cuerpo del webhook | VERIFIED `› webhook stores only a hash` |
 | T21 | Identidad falsa (no hay KYC) | fuera del MVP; sign-up sólo con `ISYMARKET_DEV_SIGNUP=1` (**no funcionaba hasta `39e9e47`, F01**) | RIESGO ABIERTO (KYC); gate de registro VERIFIED |
-| T22 | Abuso, fuerza bruta, spam | límites en memoria por IP/usuario (`src/core/ratelimit.ts`) | PARTIAL: un solo proceso; requiere `trustProxy` detrás de un proxy |
+| T22 | Abuso, fuerza bruta, spam | límites en memoria por IP/usuario (`src/core/ratelimit.ts`) | PARTIAL: un solo proceso; detrás de un proxy requiere `ISYMARKET_TRUST_PROXY=1` (IP = salto más a la derecha de `X-Forwarded-For`) |
 | T23 | Secretos de pey filtrados | sólo variables de entorno; `pey_live_check` no imprime la key; la imagen Docker no los incluye | VERIFIED `scripts/secret_scan.ts` (HEAD, historial, imagen); PARTIAL: formato de la key de pey desconocido |
 | T28 | Fuga de eventos entre usuarios (SSE/MCP) | visibilidad decidida en SQL por principal | VERIFIED `work.test.ts › events`, `security_lab › S01` |
 | T29 | DNS rebinding / CSRF contra `/mcp` | Bearer obligatorio; `Origin` ajeno → 403 | VERIFIED `mcp.test.ts › guards` |

@@ -59,9 +59,12 @@ sweepProposals();
 setInterval(sweepProposals, 10 * 60_000).unref();
 if (workbench.backends.some((b) => b.operatorOnly) && !["127.0.0.1", "localhost", "::1"].includes(hostname))
   throw new Error("operator-only agent backends (codex, claude-code, agy) run on loopback only: set HOST=127.0.0.1");
+// Behind Caddy/nginx every request comes from the proxy: without this, one client's failed logins
+// or shop requests would rate-limit everyone. Only enable it when a proxy you control sits in front.
+const trustProxy = process.env.ISYMARKET_TRUST_PROXY === "1";
 const corsOrigins = (process.env.ISYMARKET_CORS_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 const isAiStudioPreview = /^ais-(dev|pre)-/.test(process.env.K_SERVICE ?? "");
 const frameAncestors = parseFrameAncestors(process.env.ISYMARKET_FRAME_ANCESTORS, { allowAiStudioPreview: isAiStudioPreview });
 const converseAdapter = createConverseAdapter(process.env);
-const server = Bun.serve({ port, hostname, maxRequestBodySize: MAX_REQUEST_BODY_BYTES, fetch: createApp(db, { devSignup, payments, hosting, siteModel, converseAdapter, frameAncestors, workbench, webDir: join(import.meta.dir, "../web"), publicUrl: process.env.ISYMARKET_PUBLIC_URL ?? null, corsOrigins }) });
-console.log(`isymarket listening on http://${server.hostname}:${server.port} db=${dbPath} dev_signup=${devSignup} payments=${mode} owner=${payments.accountOwnerHandle ?? "-"} sandbox=${sandbox} builder=${builder} hosting=${hosting.name} cors=${corsOrigins.length ? corsOrigins.join(",") : "off"} assistant=${siteModel ? siteModel.name : "off"} ai_editor=${converseAdapter ? converseAdapter.model : "local-parser"} agents=${workbench.backends.map((b) => b.id + (b.operatorOnly ? "(operator)" : "")).join(",") || "off"}`);
+const server = Bun.serve({ port, hostname, maxRequestBodySize: MAX_REQUEST_BODY_BYTES, fetch: createApp(db, { devSignup, payments, hosting, siteModel, converseAdapter, frameAncestors, workbench, webDir: join(import.meta.dir, "../web"), publicUrl: process.env.ISYMARKET_PUBLIC_URL ?? null, corsOrigins, trustProxy }) });
+console.log(`isymarket listening on http://${server.hostname}:${server.port} db=${dbPath} dev_signup=${devSignup} payments=${mode} owner=${payments.accountOwnerHandle ?? "-"} sandbox=${sandbox} builder=${builder} hosting=${hosting.name} trust_proxy=${trustProxy} cors=${corsOrigins.length ? corsOrigins.join(",") : "off"} assistant=${siteModel ? siteModel.name : "off"} ai_editor=${converseAdapter ? converseAdapter.model : "local-parser"} agents=${workbench.backends.map((b) => b.id + (b.operatorOnly ? "(operator)" : "")).join(",") || "off"}`);
