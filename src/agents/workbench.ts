@@ -15,7 +15,7 @@ import {
   reserveAiGeneration,
 } from "../commerce/ai_generation";
 import { THEMES } from "../commerce/sitegen";
-import { getMerchantOffer, listMerchantOffers, previewCsvImport, validateOfferInput } from "../commerce/catalog_engine";
+import { getMerchantOffer, listLowStock, listMerchantOffers, previewCsvImport, validateOfferInput } from "../commerce/catalog_engine";
 import { accountingSummary, listLedgerEntries, reconcileSiteLedger } from "../commerce/accounting";
 import { FixtureAssetProvider, getAsset, MAX_IMAGE_BYTES, OpenverseAssetProvider, searchAssetCandidates, WikimediaCommonsAssetProvider } from "../commerce/assets";
 import { getSiteDocument, patchSiteDocument, undoRedoSiteDocument } from "../commerce/document";
@@ -215,6 +215,12 @@ export const EXTENDED_WORKBENCH_TOOLS: ToolDef[] = [
     description: "List merchant offers for this site with pagination (tenant-scoped, read-only).",
     parameters: obj({ limit: { type: "integer" }, offset: { type: "integer" } }),
     run: (db, p, siteId, args) => listMerchantOffers(db, p, siteId, { limit: Number(args.limit ?? 50), offset: Number(args.offset ?? 0) }),
+  },
+  {
+    name: "inventory.list_low_stock",
+    description: "List tracked offers at or below a chosen stock threshold, with pagination; does not change inventory.",
+    parameters: obj({ threshold: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 200 }, offset: { type: "integer", minimum: 0 } }, ["threshold"]),
+    run: (db, p, siteId, args) => listLowStock(db, p, siteId, args.threshold as number, (args.limit ?? 50) as number, (args.offset ?? 0) as number),
   },
   {
     name: "catalog.get",

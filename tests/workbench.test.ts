@@ -292,6 +292,31 @@ test("agent authority ends when its issuer no longer operates the provider", asy
   expect(result.json.result.structuredContent.error.code).toBe("NOT_FOUND");
 });
 
+test("low stock MCP reads only tracked offers and enforces tenant and input boundaries", async () => {
+  const h = harness();
+  const a = await store(h);
+  const b = await store(h);
+  for (const offer of [
+    { sku: "LOW", name: "Poco", price_cents: 1000, track_inventory: true, stock_qty: 2 },
+    { sku: "OUT", name: "Agotado", price_cents: 1000, track_inventory: true, stock_qty: 0 },
+    { sku: "HIGH", name: "Suficiente", price_cents: 1000, track_inventory: true, stock_qty: 10 },
+    { sku: "UNKNOWN", name: "Sin seguimiento", price_cents: 1000 },
+  ]) expect((await a.u.call("POST", `/v1/sites/${a.siteId}/offers`, offer)).status).toBe(201);
+  const invoke = (siteId: string, args: Record<string, unknown>) => a.u.call("POST", "/mcp/commerce",
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "inventory_list_low_stock", arguments: { site_id: siteId, ...args } } },
+    { accept: "application/json, text/event-stream" });
+  const first = (await invoke(a.siteId, { threshold: 2, limit: 1 })).json.result;
+  expect(first.isError).toBe(false);
+  expect(first.structuredContent.total).toBe(2);
+  expect(first.structuredContent.offers.map((x: any) => x.sku)).toEqual(["OUT"]);
+  const second = (await invoke(a.siteId, { threshold: 2, limit: 1, offset: 1 })).json.result;
+  expect(second.structuredContent.offers.map((x: any) => x.sku)).toEqual(["LOW"]);
+  expect((await invoke(a.siteId, { threshold: -1 })).json.result.isError).toBe(true);
+  expect((await invoke(a.siteId, { threshold: "2" })).json.result.isError).toBe(true);
+  expect((await invoke(b.siteId, { threshold: 2 })).json.result.structuredContent.error.code).toBe("NOT_FOUND");
+  expect((await a.u.call("GET", `/v1/sites/${a.siteId}/offers/LOW`)).json.stock_qty).toBe(2);
+});
+
 // ---- operator-only CLIs (Codex / Claude Code), with a fake CLI that speaks to the REAL workbench MCP server
 for (const kind of ["codex", "claude-code"] as const) {
   test(`${kind}: official-CLI path over MCP, token via a file that is deleted, minimal env, no publish tool`, async () => {

@@ -328,6 +328,17 @@ export function getMerchantOffer(db: DB, p: Principal, siteId: string, sku: stri
   return { ...formatOffer(row), movements };
 }
 
+/** A bounded page of tracked offers at or below the merchant's chosen threshold. */
+export function listLowStock(db: DB, p: Principal, siteId: string, threshold: number, limit: number, offset: number) {
+  loadOwnedSite(db, p, siteId);
+  if (!Number.isInteger(threshold) || threshold < 0 || threshold > MAX_STOCK_QTY) throw invalid("threshold must be a non-negative integer within stock limits");
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200 || !Number.isInteger(offset) || offset < 0) throw invalid("invalid pagination");
+  const rows = db.query("SELECT * FROM merchant_offers WHERE site_id = ? AND track_inventory = 1 AND stock_qty <= ? ORDER BY stock_qty, sku LIMIT ? OFFSET ?")
+    .all(siteId, threshold, limit, offset) as Array<Record<string, any>>;
+  const total = (db.query("SELECT COUNT(*) AS n FROM merchant_offers WHERE site_id = ? AND track_inventory = 1 AND stock_qty <= ?").get(siteId, threshold) as { n: number }).n;
+  return { site_id: siteId, threshold, total, limit, offset, offers: rows.map(formatOffer) };
+}
+
 /** Transactional, idempotent inventory adjustment. Fails closed (409 OUT_OF_STOCK) if balance would go negative. */
 export function adjustInventory(
   db: DB,
