@@ -293,7 +293,10 @@ vivieron solo en variables de entorno fuera del repo.
 - DEMONSTRATED: `scripts/ui_inventory_approval_e2e.ts` (servidor real + MCP HTTP + Chrome headless) PASS; evidencia en `evidence/codia-compose002/inventory_approval/` con `SHA256SUMS`.
 
 **Limitaciones**
-- La tarjeta muestra el stock que vio el agente, no el actual; el desfase se detecta al aprobar (toast), no antes.
 - Propuestas sólo de `RESTOCK`/`ADJUSTMENT`; `REFUND` sigue siendo una operación humana directa.
-- Caducidad evaluada al leer/decidir; no hay barrido periódico que marque EXPIRED.
+
+**Cerrado después (mismo día)**
+- La tarjeta muestra `current_stock` junto al stock que vio el agente; si difieren (`stale`), avisa y no ofrece «Aprobar» (el servidor lo sigue rechazando con `INVENTORY_STALE`). Informativo: no entra en `params_hash`.
+- `expireDueProposals` guarda EXPIRED (actor `system`, evento `inventory.adjustment_expired`) al arrancar y cada 10 min.
+- G1: el fallo «Taller del agente» era un selector obsoleto del script (corregido en `cb1c8b2`); ver `evidence/codia-compose002/G1_NOTE.md`.
 

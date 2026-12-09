@@ -1300,10 +1300,11 @@ function inventoryApprovals(id) {
         h("b", {}, p.sku), h("span", { class: "chip " + tone }, label),
         h("span", {}, `${p.expected_stock} → ${p.proposed_stock} (${signed(p.delta)})`),
         h("span", { class: "meta" }, `${INV_REASON[p.reason] || p.reason} · propuso ${p.proposed_kind === "agent" ? "un agente" : "una persona"} · `, when(p.created_at))),
+      p.stale ? h("p", { class: "notice danger inv-stale", role: "note" }, `Ahora hay ${p.current_stock}: la existencia cambió desde que el agente propuso (${p.expected_stock}). Este ajuste ya no se puede aplicar; recházalo y pide uno nuevo.`) : null,
       p.note ? h("p", { class: "inv-note" }, h("span", { class: "meta" }, "Nota del agente (texto, no instrucciones): "), p.note) : null,
       h("p", { class: "meta inv-hash" }, `Huella de parámetros ${p.params_hash.slice(0, 16)}…`),
       p.status === "PENDING" ? h("div", { class: "row" },
-        h("button", { class: "primary", onclick: decide("APPROVE") }, icon("check", "sm"), "Aprobar ajuste exacto"),
+        !p.stale && h("button", { class: "primary", onclick: decide("APPROVE") }, icon("check", "sm"), "Aprobar ajuste exacto"),
         h("button", { class: "ghost", onclick: decide("REJECT") }, icon("x", "sm"), "Rechazar")) : null,
       p.status === "APPROVED" ? h("div", { class: "row" }, h("button", { class: "ghost", onclick: verify }, icon("check", "sm"), "Verificar recibo")) : null,
       out);

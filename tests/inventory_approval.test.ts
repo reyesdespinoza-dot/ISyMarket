@@ -2,6 +2,7 @@
 // parameters (params_hash). Exercises the real HTTP handler and the real commerce MCP endpoint.
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { harness, type Client } from "./helpers";
+import { expireDueProposals } from "../src/commerce/inventory_approval";
 
 const SPEC = { name: "Abarrotes Lupe", tagline: "Lo de diario", about: "Desde 1990.", theme: "clean-commerce", contact: { whatsapp: "5512345678" } };
 
@@ -87,12 +88,15 @@ test("stale proposals do not execute, pending params cannot be edited, rejection
   const base = `/v1/sites/${a.siteId}/inventory`;
   const p1 = (await a.agent.call("POST", `${base}/proposals`, { sku: "ARROZ", delta: -2, reason: "ADJUSTMENT", note: "merma" })).json;
   expect(p1.status).toBe("PENDING");
+  expect((await a.u.call("GET", `${base}/proposals/${p1.proposal_id}`)).json).toMatchObject({ current_stock: 2, stale: false });
 
   // A pending row's parameters are frozen too: no silent swap between review and approval.
   expect(() => h.db.query("UPDATE inventory_adjustment_proposals SET delta = -1 WHERE id = ?").run(p1.proposal_id)).toThrow(/immutable/);
 
   // Stock moves after the proposal: approving it fails closed and it stays PENDING.
   expect((await a.u.call("POST", `${base}/adjust`, { sku: "ARROZ", delta: 1, reason: "RESTOCK", idempotency_key: "human-1" })).status).toBe(201);
+  // The merchant is told before approving: current stock next to what the agent saw.
+  expect((await a.u.call("GET", `${base}/proposals/${p1.proposal_id}`)).json).toMatchObject({ expected_stock: 2, current_stock: 3, stale: true, status: "PENDING" });
   const stale = await a.u.call("POST", `${base}/proposals/${p1.proposal_id}/decision`, { decision: "APPROVE", params_hash: p1.params_hash });
   expect([stale.status, stale.json.error.code]).toEqual([409, "INVENTORY_STALE"]);
   expect((await a.u.call("GET", `${base}/proposals/${p1.proposal_id}`)).json.status).toBe("PENDING");
@@ -131,5 +135,25 @@ test("proposals are tenant-scoped and input-bounded", async () => {
   expect((await a.agent.call("POST", `${base}/proposals`, { sku: "NOPE", delta: 1 })).status).toBe(404);
   expect((await a.u.call("POST", `${base}/proposals/${p.proposal_id}/decision`, { decision: "MAYBE", params_hash: p.params_hash })).status).toBe(400);
   expect((await a.u.call("POST", `${base}/proposals/${p.proposal_id}/decision`, { decision: "APPROVE" })).status).toBe(400);
+  expect((await a.u.call("GET", `/v1/sites/${a.siteId}/offers/ARROZ`)).json.stock_qty).toBe(2);
+});
+
+test("the sweep stores EXPIRED for due proposals only, once, with a system audit event", async () => {
+  const h = harness();
+  const a = await store(h);
+  const base = `/v1/sites/${a.siteId}/inventory`;
+  const due = (await a.agent.call("POST", `${base}/proposals`, { sku: "ARROZ", delta: 1 })).json;
+  expect(expireDueProposals(h.db)).toBe(0);
+  setSystemTime(new Date(Date.now() + 25 * 3600_000));
+  const fresh = (await a.agent.call("POST", `${base}/proposals`, { sku: "ARROZ", delta: 2 })).json;
+  expect(expireDueProposals(h.db)).toBe(1);
+  expect(expireDueProposals(h.db)).toBe(0);
+  setSystemTime();
+  const stored = (id: string) => (h.db.query("SELECT status FROM inventory_adjustment_proposals WHERE id = ?").get(id) as { status: string }).status;
+  expect([stored(due.proposal_id), stored(fresh.proposal_id)]).toEqual(["EXPIRED", "PENDING"]);
+  const ev = h.db.query("SELECT actor FROM events WHERE type = 'inventory.adjustment_expired' AND entity_id = ?").all(due.proposal_id) as { actor: string }[];
+  expect(ev).toEqual([{ actor: "system" }]);
+  const late = await a.u.call("POST", `${base}/proposals/${due.proposal_id}/decision`, { decision: "APPROVE", params_hash: due.params_hash });
+  expect([late.status, late.json.error.code]).toEqual([409, "PROPOSAL_DECIDED"]);
   expect((await a.u.call("GET", `/v1/sites/${a.siteId}/offers/ARROZ`)).json.stock_qty).toBe(2);
 });

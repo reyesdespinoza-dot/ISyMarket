@@ -3,8 +3,8 @@
 // proposal goes stale and the UI refuses to apply it. The agent's note carries an XSS payload that
 // must render as text.
 //   bun run scripts/ui_inventory_approval_e2e.ts [outDir]
-// PASS = stock 2 -> 5 only after the human click, receipt verified, stale proposal not applied and
-// still PENDING, agent direct adjust/decision refused, no payload executed, no console errors.
+// PASS = stock 2 -> 5 only after the human click, receipt verified, stale proposal flagged in the card
+// (no approve button), refused by the server and still PENDING, agent direct adjust/decision refused, no payload executed, no console errors.
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -72,12 +72,15 @@ try {
   await page.waitForFunction(() => /Ajuste aplicado/.test(document.querySelector("#toast")?.textContent ?? ""));
   steps.ui_toast_approve = await page.locator("#toast").innerText();
 
+  // FRIJOL moved after its proposal: the card says so and offers no approve button.
+  await page.waitForFunction(() => !(document.querySelector("#toast")?.textContent ?? ""), null, { timeout: 10_000 });
   const frijol = page.locator(".inv-item", { hasText: "FRIJOL" });
-  await frijol.getByRole("button", { name: "Aprobar ajuste exacto" }).click();
-  await page.locator("dialog.confirm").getByRole("button", { name: "Aprobar este ajuste exacto" }).click();
-  await page.waitForFunction(() => /stock cambió/.test(document.querySelector("#toast")?.textContent ?? ""));
-  steps.ui_toast_stale = await page.locator("#toast").innerText();
-  await panel.screenshot({ path: join(out, "3_after_stale.png") });
+  steps.ui_stale_text = await frijol.locator(".inv-stale").innerText();
+  steps.ui_stale_approve_buttons = await frijol.getByRole("button", { name: "Aprobar ajuste exacto" }).count();
+  await panel.screenshot({ path: join(out, "3_stale_flagged.png") });
+  // The server still refuses it if someone posts the approval anyway.
+  const staleApi = await call("POST", `/v1/sites/${site.id}/inventory/proposals/${p2.proposal_id}/decision`, u.token, { decision: "APPROVE", params_hash: p2.params_hash });
+  steps.stale_api_decision = { status: staleApi.status, code: staleApi.json.error?.code };
 
   await page.locator(".inv-approvals details summary").click();
   await page.locator(".inv-item", { hasText: "ARROZ" }).getByRole("button", { name: "Verificar recibo" }).click();
@@ -92,15 +95,12 @@ try {
   const p2Status = (await call("GET", `/v1/sites/${site.id}/inventory/proposals/${p2.proposal_id}`, u.token)).json.status;
   const receipt = (await call("GET", `/v1/sites/${site.id}/inventory/proposals/${p1.proposal_id}/receipt`, u.token)).json;
   Object.assign(steps, { stock_before: stockBefore, stock_after: stockAfter, frijol_stock: frijolStock, stale_status: p2Status, receipt_verified: receipt.verified, receipt_hash: receipt.receipt_hash, xss });
-  // The stale approval is refused with exactly one HTTP 409, which Chrome logs as a resource error.
-  const expected409 = errors.filter((e) => /status of 409/.test(e));
-  const unexpected = errors.filter((e) => !/status of 409/.test(e));
-  steps.console_expected_409 = expected409.length;
   const ok =
     steps.agent_direct_adjust && (steps.agent_direct_adjust as any).status === 403 &&
     (steps.agent_decision as any).status === 403 &&
     stockBefore === 2 && stockAfter === 5 && frijolStock === 11 && p2Status === "PENDING" &&
-    receipt.verified === true && xss === null && dialogs.length === 0 && unexpected.length === 0 && expected409.length === 1 &&
+    receipt.verified === true && xss === null && dialogs.length === 0 && errors.length === 0 &&
+    /Ahora hay 11/.test(String(steps.ui_stale_text)) && steps.ui_stale_approve_buttons === 0 && (steps.stale_api_decision as any).code === "INVENTORY_STALE" &&
     String(steps.ui_note_text).includes("<img") && /Recibo verificado/.test(String(steps.ui_receipt_text));
   verdict = ok ? "PASS" : "FAIL";
 } catch (e) {

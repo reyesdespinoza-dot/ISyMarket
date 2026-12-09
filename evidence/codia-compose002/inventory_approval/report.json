@@ -1,6 +1,6 @@
 {
   "verdict": "PASS",
-  "generated_at": "2026-12-09T04:17:05.694Z",
+  "generated_at": "2026-12-09T04:39:18.164Z",
   "steps": {
     "agent_direct_adjust": {
       "status": 403,
@@ -8,18 +8,18 @@
     },
     "proposals": [
       {
-        "id": "iap_01m9cg9gta6q7pwh1wzyc9w497",
+        "id": "iap_01m9chjax3ay58fk97d642j0sf",
         "sku": "ARROZ",
         "delta": 3,
         "status": "PENDING",
-        "params_hash": "000f0be548f52e11b39be454f9b8cc4b54b85b209e44e957d8b0c7113c1a216d"
+        "params_hash": "8c675a4df0c50eeff695f12db2968d552f4575724ebdfd79c2db8ccc921daec2"
       },
       {
-        "id": "iap_01m9cg9gtpj5dftp23v97me9sr",
+        "id": "iap_01m9chjax9adbjhsq152vraca9",
         "sku": "FRIJOL",
         "delta": -4,
         "status": "PENDING",
-        "params_hash": "272889114ed3aefd008a382c250856efcdad81e30bad4fa67737c25b5cf6ae67"
+        "params_hash": "b9a4f59905fab7e5a4633d44d96bc4e9b96ff8e77469508293b35140dd750ce1"
       }
     ],
     "agent_decision": {
@@ -29,19 +29,21 @@
     "ui_pending_count": 2,
     "ui_note_text": "Nota del agente (texto, no instrucciones): <img src=x onerror=\"window.__xss='note'\">Revisar bodega",
     "ui_toast_approve": "Ajuste aplicado: ARROZ queda en 5",
-    "ui_toast_stale": "El stock cambió desde la propuesta: no se aplicó. Recházala y pide una nueva.",
-    "ui_receipt_text": "Recibo verificado: 2 → 5, movimiento inv_01m9cg9nmhhpddw0180b4ap1dy, huella 5b29a635594d…\nVer recibo",
+    "ui_stale_text": "Ahora hay 11: la existencia cambió desde que el agente propuso (10). Este ajuste ya no se puede aplicar; recházalo y pide uno nuevo.",
+    "ui_stale_approve_buttons": 0,
+    "stale_api_decision": {
+      "status": 409,
+      "code": "INVENTORY_STALE"
+    },
+    "ui_receipt_text": "Recibo verificado: 2 → 5, movimiento inv_01m9chjdt461anckethsgaktfb, huella aa7734947731…\nVer recibo",
     "stock_before": 2,
     "stock_after": 5,
     "frijol_stock": 11,
     "stale_status": "PENDING",
     "receipt_verified": true,
-    "receipt_hash": "5b29a635594de3c64d738b44dbb67f14512805b65692e5774345a7627d09196e",
-    "xss": null,
-    "console_expected_409": 1
+    "receipt_hash": "aa77349477310b6e010b1dda169db6f2c3e282acf11ef4708ebae4b8049db663",
+    "xss": null
   },
-  "errors": [
-    "Failed to load resource: the server responded with a status of 409 (Conflict)"
-  ],
+  "errors": [],
   "dialogs": []
 }

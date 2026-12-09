@@ -64,9 +64,17 @@ export function proposalParams(r: Pick<Row, "id" | "site_id" | "offer_id" | "sku
 }
 export const hashParams = (params: ReturnType<typeof proposalParams>) => sha256Hex(canonical(params));
 
-function present(r: Row) {
+type Current = { stock_qty: number; revision: number } | null;
+
+function present(r: Row, current?: Current) {
   const expired = r.status === "PENDING" && Date.parse(r.expires_at) <= Date.now();
+  // What the merchant sees next to what the proposer saw. Informative only: params_hash never covers
+  // it, and approval re-checks stock and revision inside the transaction anyway.
+  const live = r.status === "PENDING" && !expired && current
+    ? { current_stock: current.stock_qty, current_revision: current.revision, stale: current.revision !== r.expected_revision || current.stock_qty !== r.expected_stock }
+    : {};
   return {
+    ...live,
     ...proposalParams(r),
     params_hash: r.params_hash,
     status: expired ? "EXPIRED" : r.status,
@@ -136,7 +144,12 @@ function loadProposal(db: DB, p: Principal, siteId: string, proposalId: string):
 
 export function getInventoryProposal(db: DB, p: Principal, siteId: string, proposalId: string) {
   requireScope(p, "site:read");
-  return present(loadProposal(db, p, siteId, proposalId));
+  const row = loadProposal(db, p, siteId, proposalId);
+  return present(row, currentOf(db, row));
+}
+
+function currentOf(db: DB, r: Row): Current {
+  return db.query("SELECT stock_qty, revision FROM merchant_offers WHERE id = ? AND site_id = ?").get(r.offer_id, r.site_id) as Current;
 }
 
 export function listInventoryProposals(db: DB, p: Principal, siteId: string, opts: { status?: string; limit?: number } = {}) {
@@ -146,7 +159,7 @@ export function listInventoryProposals(db: DB, p: Principal, siteId: string, opt
   const status = opts.status;
   if (status !== undefined && !["PENDING", "APPROVED", "REJECTED", "EXPIRED"].includes(status)) throw invalid("invalid status");
   const rows = db.query("SELECT * FROM inventory_adjustment_proposals WHERE site_id = ? ORDER BY created_at DESC, id DESC LIMIT ?").all(siteId, 500) as Row[];
-  const items = rows.map(present).filter((r) => !status || r.status === status).slice(0, limit);
+  const items = rows.map((r) => present(r, currentOf(db, r))).filter((r) => !status || r.status === status).slice(0, limit);
   return { site_id: siteId, proposals: items };
 }
 
@@ -235,4 +248,20 @@ export function verifyInventoryReceipt(db: DB, p: Principal, siteId: string, pro
     movement: !!mv && mv.idempotency_key === `iap:${row.id}` && mv.sku === receipt.sku && mv.delta === receipt.delta && mv.balance_after === receipt.balance_after && mv.actor === receipt.approved_by,
   };
   return { receipt, receipt_hash: row.receipt_hash, checks, verified: checks.receipt_hash && checks.params_hash && checks.movement };
+}
+
+/**
+ * Mark PENDING proposals past their expiry as EXPIRED (actor "system"). Reads already report them as
+ * EXPIRED; this makes the stored state and the audit trail agree. Safe to run repeatedly.
+ */
+export function expireDueProposals(db: DB, now: Date = new Date(), max = 500): number {
+  return db.transaction(() => {
+    const at = now.toISOString();
+    const rows = db.query("SELECT id, site_id, params_hash FROM inventory_adjustment_proposals WHERE status = 'PENDING' AND expires_at <= ? ORDER BY expires_at LIMIT ?").all(at, max) as Array<{ id: string; site_id: string; params_hash: string }>;
+    for (const r of rows) {
+      db.query("UPDATE inventory_adjustment_proposals SET status = 'EXPIRED', decided_at = ? WHERE id = ? AND status = 'PENDING'").run(at, r.id);
+      appendEvent(db, { actor: "system", type: "inventory.adjustment_expired", entity: "inventory_proposal", entityId: r.id, data: { site_id: r.site_id, params_hash: r.params_hash } });
+    }
+    return rows.length;
+  }).immediate();
 }

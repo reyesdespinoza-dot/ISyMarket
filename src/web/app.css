@@ -1105,3 +1105,5 @@ html.im-scroll-reveal .im-reveal.is-in {
 .inv-note { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .inv-hash { margin: 0; font-family: ui-monospace, monospace; font-size: var(--t-xs); }
 .inv-out pre { max-height: 240px; overflow: auto; }
+.inv-stale { margin: 0; }
+.inv-approvals .notice.danger { background: var(--danger-soft); color: var(--danger); }
