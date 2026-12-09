@@ -15,7 +15,8 @@ import {
   reserveAiGeneration,
 } from "../commerce/ai_generation";
 import { THEMES } from "../commerce/sitegen";
-import { getMerchantOffer, listMerchantOffers, previewCsvImport, validateOfferInput } from "../commerce/catalog_engine";
+import { getMerchantOffer, listLowStock, listMerchantOffers, previewCsvImport, previewInventoryAdjustment, validateOfferInput } from "../commerce/catalog_engine";
+import { getInventoryProposal, listInventoryProposals, proposeInventoryAdjustment } from "../commerce/inventory_approval";
 import { accountingSummary, listLedgerEntries, reconcileSiteLedger } from "../commerce/accounting";
 import { FixtureAssetProvider, getAsset, MAX_IMAGE_BYTES, OpenverseAssetProvider, searchAssetCandidates, WikimediaCommonsAssetProvider } from "../commerce/assets";
 import { getSiteDocument, patchSiteDocument, undoRedoSiteDocument } from "../commerce/document";
@@ -215,6 +216,36 @@ export const EXTENDED_WORKBENCH_TOOLS: ToolDef[] = [
     description: "List merchant offers for this site with pagination (tenant-scoped, read-only).",
     parameters: obj({ limit: { type: "integer" }, offset: { type: "integer" } }),
     run: (db, p, siteId, args) => listMerchantOffers(db, p, siteId, { limit: Number(args.limit ?? 50), offset: Number(args.offset ?? 0) }),
+  },
+  {
+    name: "inventory.list_low_stock",
+    description: "List tracked offers at or below a chosen stock threshold, with pagination; does not change inventory.",
+    parameters: obj({ threshold: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 200 }, offset: { type: "integer", minimum: 0 } }, ["threshold"]),
+    run: (db, p, siteId, args) => listLowStock(db, p, siteId, args.threshold as number, (args.limit ?? 50) as number, (args.offset ?? 0) as number),
+  },
+  {
+    name: "inventory.preview_adjustment",
+    description: "Preview a stock adjustment against current tracked inventory; no mutation, reservation, or approval is created.",
+    parameters: obj({ sku: { type: "string" }, delta: { type: "integer" } }, ["sku", "delta"]),
+    run: (db, p, siteId, args) => previewInventoryAdjustment(db, p, siteId, args.sku as string, args.delta as number),
+  },
+  {
+    name: "inventory.propose_adjustment",
+    description: "Record a stock adjustment PROPOSAL for the merchant to review. Never changes stock: a human approves the exact parameters (params_hash) and only then it executes. note is shown to the merchant as plain text.",
+    parameters: obj({ sku: { type: "string" }, delta: { type: "integer" }, reason: { type: "string", enum: ["RESTOCK", "ADJUSTMENT"] }, note: { type: "string", maxLength: 280 } }, ["sku", "delta"]),
+    run: (db, p, siteId, args) => proposeInventoryAdjustment(db, p, siteId, args),
+  },
+  {
+    name: "inventory.get_proposal",
+    description: "Read one inventory proposal and its decision status (read-only).",
+    parameters: obj({ proposal_id: { type: "string" } }, ["proposal_id"]),
+    run: (db, p, siteId, args) => getInventoryProposal(db, p, siteId, String(args.proposal_id ?? "")),
+  },
+  {
+    name: "inventory.list_proposals",
+    description: "List inventory proposals for this site, optionally by status (read-only).",
+    parameters: obj({ status: { type: "string", enum: ["PENDING", "APPROVED", "REJECTED", "EXPIRED"] }, limit: { type: "integer", minimum: 1, maximum: 200 } }, []),
+    run: (db, p, siteId, args) => listInventoryProposals(db, p, siteId, { status: args.status as string | undefined, limit: args.limit as number | undefined }),
   },
   {
     name: "catalog.get",
@@ -725,6 +756,8 @@ export async function callTool(db: DB, authz: string, siteId: string, name: stri
     const p = authenticate(db, authz); // re-checked on every call: revocation and expiry apply mid-session
     actor = p.userId;
     requireScope(p, "site:write");
+    const site = db.query("SELECT provider_id FROM sites WHERE id = ?").get(siteId) as { provider_id: string } | null;
+    if (!site || !actsForProvider(db, p, site.provider_id)) throw notFound("site not found");
     const result = await tool.run(db, p, siteId, args as Record<string, unknown>, capabilities, context);
     db.transaction(() =>
       appendEvent(db, {
@@ -1317,9 +1350,11 @@ export function availableBackends(db: DB, p: Principal, cfg: WorkbenchConfig | u
 }
 
 function addEvent(db: DB, sessionId: string, kind: string, data: Record<string, unknown>) {
+  const encoded = JSON.stringify(data);
+  const stored = encoded.length <= 20_000 ? encoded : JSON.stringify({ truncated: true });
   db.transaction(() => {
     const seq = ((db.query("SELECT max(seq) AS s FROM agent_events WHERE session_id = ?").get(sessionId) as { s: number | null }).s ?? 0) + 1;
-    db.query("INSERT INTO agent_events (session_id, seq, kind, data, at) VALUES (?,?,?,?,?)").run(sessionId, seq, kind, JSON.stringify(data).slice(0, 20_000), nowIso());
+    db.query("INSERT INTO agent_events (session_id, seq, kind, data, at) VALUES (?,?,?,?,?)").run(sessionId, seq, kind, stored, nowIso());
   }).immediate();
 }
 
@@ -1384,7 +1419,7 @@ export function startSession(db: DB, p: Principal, cfg: WorkbenchConfig | undefi
     capabilities,
     modelOverride: chosenModel !== backend.model ? chosenModel : undefined,
     signal: ac.signal,
-    emit: (kind, data) => addEvent(db, id, kind, data),
+    emit: (kind, data) => { if (!ac.signal.aborted) addEvent(db, id, kind, data); },
     countCall: () => {
       calls++;
       db.query("UPDATE agent_sessions SET tool_calls = ? WHERE id = ?").run(calls, id);
@@ -1396,6 +1431,7 @@ export function startSession(db: DB, p: Principal, cfg: WorkbenchConfig | undefi
     let result = "";
     try {
       result = await backend.run(ctx);
+      if (ac.signal.aborted) { status = "CANCELLED"; result = ""; }
     } catch (e) {
       status = ac.signal.aborted ? "CANCELLED" : "FAILED";
       result = e instanceof MarketError ? `${e.code}: ${e.message}` : "internal error";
@@ -1428,6 +1464,8 @@ function loadSession(db: DB, p: Principal, id: string) {
   // Someone else's session is "not found", never "forbidden".
   if (!s || s.user_id !== p.userId || p.agentProviderId) throw notFound("session not found");
   requireHumanSessionAccess(p);
+  const site = db.query("SELECT provider_id FROM sites WHERE id = ?").get(s.site_id) as { provider_id: string } | null;
+  if (!site || !actsForProvider(db, p, site.provider_id)) throw notFound("session not found");
   return s;
 }
 

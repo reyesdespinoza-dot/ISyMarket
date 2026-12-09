@@ -26,6 +26,7 @@ import { availableBackends, cancelSession, getSession, listSessions, startSessio
 import { createAiGenerationGrant, revokeAiGenerationGrant } from "../commerce/ai_generation";
 import { cancelOrder, createOnlineOrder, createPosOrder, getOrder, listSiteOrders, orderReceipt, payOrder, quoteOnlineOrder, refreshOrder } from "../commerce/orders";
 import { createCustomer, getCustomer, listCustomers } from "../commerce/clientela";
+import { decideInventoryProposal, getInventoryProposal, listInventoryProposals, proposeInventoryAdjustment, verifyInventoryReceipt } from "../commerce/inventory_approval";
 import { adjustInventory, commitCsvImport, getMerchantOffer, listMerchantOffers, previewCsvImport, upsertGlobalProduct, upsertMerchantOffer } from "../commerce/catalog_engine";
 import { accountingSummary, exportLedgerCsv, listLedgerEntries, reconcileSiteLedger, recordExpense, recordRefund, reverseEntry } from "../commerce/accounting";
 import { approveAsset, assignAssetToOffer, getAsset, listAssets, MAX_IMAGE_BYTES, registerAsset, revokeAsset, searchAssetCandidates } from "../commerce/assets";
@@ -317,6 +318,13 @@ routes.push({
   handler: ({ db, principal, params }) => getMerchantOffer(db, principal(), params[0]!, params[1]!),
 });
 r("POST", "/v1/sites/:id/inventory/adjust", ({ db, principal, params, body }) => adjustInventory(db, principal(), params[0]!, body as any));
+r("POST", "/v1/sites/:id/inventory/proposals", ({ db, principal, params, body }) => proposeInventoryAdjustment(db, principal(), params[0]!, (body ?? {}) as any));
+r("GET", "/v1/sites/:id/inventory/proposals", ({ db, principal, params, url }) =>
+  listInventoryProposals(db, principal(), params[0]!, { status: url.searchParams.get("status") ?? undefined, limit: url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : undefined }),
+);
+r("GET", "/v1/sites/:id/inventory/proposals/:id", ({ db, principal, params }) => getInventoryProposal(db, principal(), params[0]!, params[1]!));
+r("POST", "/v1/sites/:id/inventory/proposals/:id/decision", ({ db, principal, params, body }) => decideInventoryProposal(db, principal(), params[0]!, params[1]!, (body ?? {}) as any));
+r("GET", "/v1/sites/:id/inventory/proposals/:id/receipt", ({ db, principal, params }) => verifyInventoryReceipt(db, principal(), params[0]!, params[1]!));
 r("POST", "/v1/sites/:id/catalog/import/preview", ({ db, principal, params, body }) => previewCsvImport(db, principal(), params[0]!, body as any));
 r("POST", "/v1/sites/:id/catalog/import/commit", ({ db, principal, params, body }) => commitCsvImport(db, principal(), params[0]!, body as any));
 r("GET", "/v1/sites/:id/accounting/summary", ({ db, principal, params, url }) =>

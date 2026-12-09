@@ -214,6 +214,149 @@ test("cancel: the session stops and its token is revoked at once", async () => {
   expect((await s.u.call("POST", `/v1/agent-sessions/${r.json.id}/cancel`)).status).toBe(409);
 });
 
+test("late provider results after cancellation are discarded and large events stay readable", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const backend: AgentBackend = {
+    id: "fixture", model: "test", operatorOnly: false,
+    async run(ctx) {
+      ctx.emit("text", { text: "x".repeat(25_000) });
+      await gate;
+      ctx.emit("text", { text: "must not persist" });
+      return "late success";
+    },
+  };
+  const h = harness(undefined, { workbench: cfg([backend]) });
+  const s = await store(h);
+  const r = await s.u.call("POST", `/v1/sites/${s.siteId}/agent-sessions`, { backend: "fixture", task: "revisar inventario" });
+  expect(r.status).toBe(201);
+  expect(r.json.events.find((e: any) => e.kind === "text").data).toEqual({ truncated: true });
+  expect((await s.u.call("POST", `/v1/agent-sessions/${r.json.id}/cancel`)).status).toBe(201);
+  release();
+  await finish(r.json.id);
+  const done = (await s.u.call("GET", `/v1/agent-sessions/${r.json.id}`)).json;
+  expect(done.status).toBe("CANCELLED");
+  expect(done.result).toBe("");
+  expect(done.events.some((e: any) => e.data.text === "must not persist")).toBe(false);
+});
+
+test("session access is denied when the merchant no longer operates the site", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const backend: AgentBackend = { id: "fixture", model: "test", operatorOnly: false, run: async () => { await gate; return "ok"; } };
+  const h = harness(undefined, { workbench: cfg([backend]) });
+  const s = await store(h);
+  const other = await store(h);
+  const r = await s.u.call("POST", `/v1/sites/${s.siteId}/agent-sessions`, { backend: "fixture", task: "revisar inventario" });
+  h.db.query("UPDATE providers SET operator_user_id = ? WHERE id = ?").run(other.u.id, s.providerId);
+  expect((await s.u.call("GET", `/v1/agent-sessions/${r.json.id}`)).status).toBe(404);
+  expect((await s.u.call("POST", `/v1/agent-sessions/${r.json.id}/cancel`)).status).toBe(404);
+  expect((await other.u.call("GET", `/v1/agent-sessions/${r.json.id}`)).status).toBe(404);
+  release();
+  await finish(r.json.id);
+});
+
+test("commerce MCP rejects a foreign site even for proposal and metadata tools", async () => {
+  const h = harness();
+  const a = await store(h);
+  const b = await store(h);
+  const invoke = (siteId: string, name: string, args: Record<string, unknown>) => a.u.call(
+    "POST", "/mcp/commerce",
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { site_id: siteId, ...args } } },
+    { accept: "application/json, text/event-stream" },
+  );
+  const offer = { sku: "PASTOR", name: "Taco", price_cents: 1900 };
+  const own = await invoke(a.siteId, "catalog_propose_change", { offer });
+  expect(own.json.result.isError).toBe(false);
+  expect(own.json.result.structuredContent.mutated).toBe(false);
+  for (const [name, args] of [["catalog_propose_change", { offer }], ["framework_list_profiles", {}]] as const) {
+    const foreign = await invoke(b.siteId, name, args);
+    expect(foreign.json.result.isError).toBe(true);
+    expect(foreign.json.result.structuredContent.error.code).toBe("NOT_FOUND");
+  }
+});
+
+test("agent authority ends when its issuer no longer operates the provider", async () => {
+  const h = harness();
+  const a = await store(h);
+  const b = await store(h);
+  const minted = await a.u.call("POST", "/v1/tokens/agent", { provider_id: a.providerId, scopes: ["site:write"] });
+  const agent = h.client(minted.json.token);
+  expect((await agent.call("GET", `/v1/sites/${a.siteId}`)).status).toBe(200);
+  h.db.query("UPDATE providers SET operator_user_id = ? WHERE id = ?").run(b.u.id, a.providerId);
+  expect((await agent.call("GET", `/v1/sites/${a.siteId}`)).status).toBe(404);
+  const result = await agent.call("POST", "/mcp/commerce",
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "framework_list_profiles", arguments: { site_id: a.siteId } } },
+    { accept: "application/json, text/event-stream" });
+  expect(result.json.result.isError).toBe(true);
+  expect(result.json.result.structuredContent.error.code).toBe("NOT_FOUND");
+});
+
+test("low stock MCP reads only tracked offers and enforces tenant and input boundaries", async () => {
+  const h = harness();
+  const a = await store(h);
+  const b = await store(h);
+  for (const offer of [
+    { sku: "LOW", name: "Poco", price_cents: 1000, track_inventory: true, stock_qty: 2 },
+    { sku: "OUT", name: "Agotado", price_cents: 1000, track_inventory: true, stock_qty: 0 },
+    { sku: "HIGH", name: "Suficiente", price_cents: 1000, track_inventory: true, stock_qty: 10 },
+    { sku: "UNKNOWN", name: "Sin seguimiento", price_cents: 1000 },
+  ]) expect((await a.u.call("POST", `/v1/sites/${a.siteId}/offers`, offer)).status).toBe(201);
+  const invoke = (siteId: string, args: Record<string, unknown>) => a.u.call("POST", "/mcp/commerce",
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "inventory_list_low_stock", arguments: { site_id: siteId, ...args } } },
+    { accept: "application/json, text/event-stream" });
+  const first = (await invoke(a.siteId, { threshold: 2, limit: 1 })).json.result;
+  expect(first.isError).toBe(false);
+  expect(first.structuredContent.total).toBe(2);
+  expect(first.structuredContent.offers.map((x: any) => x.sku)).toEqual(["OUT"]);
+  const second = (await invoke(a.siteId, { threshold: 2, limit: 1, offset: 1 })).json.result;
+  expect(second.structuredContent.offers.map((x: any) => x.sku)).toEqual(["LOW"]);
+  expect((await invoke(a.siteId, { threshold: -1 })).json.result.isError).toBe(true);
+  expect((await invoke(a.siteId, { threshold: "2" })).json.result.isError).toBe(true);
+  expect((await invoke(b.siteId, { threshold: 2 })).json.result.structuredContent.error.code).toBe("NOT_FOUND");
+  expect((await a.u.call("GET", `/v1/sites/${a.siteId}/offers/LOW`)).json.stock_qty).toBe(2);
+});
+
+test("inventory adjustments reject stale reviews and conflicting replays", async () => {
+  const h = harness();
+  const a = await store(h);
+  const b = await store(h);
+  const created = await a.u.call("POST", `/v1/sites/${a.siteId}/offers`, { sku: "REVIEW", name: "Producto", price_cents: 1000, track_inventory: true, stock_qty: 2 });
+  const revision = created.json.revision;
+  const path = `/v1/sites/${a.siteId}/inventory/adjust`;
+  const body = { sku: "REVIEW", delta: 3, reason: "RESTOCK", idempotency_key: "review-1", expected_stock: 2, expected_revision: revision };
+  expect((await b.u.call("POST", path, body)).status).toBe(404);
+  const first = await a.u.call("POST", path, body);
+  expect(first.status).toBe(201);
+  expect(first.json.movement.balance_after).toBe(5);
+  const replay = await a.u.call("POST", path, body);
+  expect(replay.json.replayed).toBe(true);
+  expect(replay.json.movement.id).toBe(first.json.movement.id);
+  const modified = await a.u.call("POST", path, { ...body, delta: 4 });
+  expect([modified.status, modified.json.error.code]).toEqual([409, "IDEMPOTENCY_CONFLICT"]);
+  const stale = await a.u.call("POST", path, { ...body, idempotency_key: "review-2" });
+  expect([stale.status, stale.json.error.code]).toEqual([409, "INVENTORY_STALE"]);
+  const invalid = await a.u.call("POST", path, { ...body, idempotency_key: "review-3", expected_revision: "1" });
+  expect(invalid.status).toBe(400);
+  const current = await a.u.call("GET", `/v1/sites/${a.siteId}/offers/REVIEW`);
+  expect(current.json.stock_qty).toBe(5);
+});
+
+test("inventory MCP preview is structured, read-only and tenant-scoped", async () => {
+  const h = harness();
+  const a = await store(h);
+  const b = await store(h);
+  const created = await a.u.call("POST", `/v1/sites/${a.siteId}/offers`, { sku: "PREVIEW", name: "Producto", price_cents: 1000, track_inventory: true, stock_qty: 2 });
+  const invoke = (siteId: string, args: Record<string, unknown>) => a.u.call("POST", "/mcp/commerce", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "inventory_preview_adjustment", arguments: { site_id: siteId, ...args } } }, { accept: "application/json, text/event-stream" });
+  const result = (await invoke(a.siteId, { sku: "PREVIEW", delta: 3 })).json.result;
+  expect(result.isError).toBe(false);
+  expect(result.structuredContent).toMatchObject({ status: "SUGGESTION", current_stock: 2, proposed_stock: 5, expected_revision: created.json.revision, requires_human_approval: true, persisted: false, executed: false });
+  expect((await invoke(a.siteId, { sku: "PREVIEW", delta: -3 })).json.result.isError).toBe(true);
+  expect((await invoke(a.siteId, { sku: "PREVIEW", delta: "3" })).json.result.isError).toBe(true);
+  expect((await invoke(b.siteId, { sku: "PREVIEW", delta: 3 })).json.result.isError).toBe(true);
+  expect((await a.u.call("GET", `/v1/sites/${a.siteId}/offers/PREVIEW`)).json.stock_qty).toBe(2);
+});
+
 // ---- operator-only CLIs (Codex / Claude Code), with a fake CLI that speaks to the REAL workbench MCP server
 for (const kind of ["codex", "claude-code"] as const) {
   test(`${kind}: official-CLI path over MCP, token via a file that is deleted, minimal env, no publish tool`, async () => {

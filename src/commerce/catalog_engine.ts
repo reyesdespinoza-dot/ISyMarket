@@ -1,7 +1,7 @@
 import { requireScope, type Principal } from "../core/auth";
 import { appendEvent } from "../core/audit";
 import type { DB } from "../core/db";
-import { canonical, conflict, invalid, newId, notFound, nowIso } from "../core/util";
+import { canonical, conflict, invalid, MarketError, newId, notFound, nowIso } from "../core/util";
 import { actsForProvider } from "../market/catalog";
 import { safeImageUrl, siteText } from "./sitegen";
 
@@ -295,7 +295,7 @@ export function upsertMerchantOffer(db: DB, p: Principal, siteId: string, body: 
   }).immediate();
 }
 
-function formatOffer(r: Record<string, any>) {
+function formatOffer(r: Record<string, any>): Record<string, any> & { track_inventory: boolean; available: boolean } {
   return {
     ...r,
     track_inventory: r.track_inventory === 1,
@@ -320,7 +320,7 @@ export function listMerchantOffers(db: DB, p: Principal, siteId: string, opts: {
   return { site_id: siteId, total, limit, offset, offers: rows.map(formatOffer) };
 }
 
-export function getMerchantOffer(db: DB, p: Principal, siteId: string, sku: string) {
+export function getMerchantOffer(db: DB, p: Principal, siteId: string, sku: string): Record<string, any> & { track_inventory: boolean; available: boolean; movements: unknown[] } {
   loadOwnedSite(db, p, siteId);
   const row = db.query("SELECT * FROM merchant_offers WHERE site_id = ? AND sku = ?").get(siteId, sku) as Record<string, any> | null;
   if (!row) throw notFound("offer not found");
@@ -328,14 +328,41 @@ export function getMerchantOffer(db: DB, p: Principal, siteId: string, sku: stri
   return { ...formatOffer(row), movements };
 }
 
-/** Transactional, idempotent inventory adjustment. Fails closed (409 OUT_OF_STOCK) if balance would go negative. */
-export function adjustInventory(
-  db: DB,
-  p: Principal,
-  siteId: string,
-  body: { sku: string; delta: number; reason: "RESTOCK" | "ADJUSTMENT" | "REFUND"; ref_id?: string; idempotency_key: string },
-) {
+/** A bounded page of tracked offers at or below the merchant's chosen threshold. */
+export function listLowStock(db: DB, p: Principal, siteId: string, threshold: number, limit: number, offset: number) {
+  loadOwnedSite(db, p, siteId);
+  if (!Number.isInteger(threshold) || threshold < 0 || threshold > MAX_STOCK_QTY) throw invalid("threshold must be a non-negative integer within stock limits");
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200 || !Number.isInteger(offset) || offset < 0) throw invalid("invalid pagination");
+  const rows = db.query("SELECT * FROM merchant_offers WHERE site_id = ? AND track_inventory = 1 AND stock_qty <= ? ORDER BY stock_qty, sku LIMIT ? OFFSET ?")
+    .all(siteId, threshold, limit, offset) as Array<Record<string, any>>;
+  const total = (db.query("SELECT COUNT(*) AS n FROM merchant_offers WHERE site_id = ? AND track_inventory = 1 AND stock_qty <= ?").get(siteId, threshold) as { n: number }).n;
+  return { site_id: siteId, threshold, total, limit, offset, offers: rows.map(formatOffer) };
+}
+
+/** A non-binding preview. Execution still requires a separate human-authorized operation. */
+export function previewInventoryAdjustment(db: DB, p: Principal, siteId: string, sku: string, delta: number) {
+  if (typeof sku !== "string" || !sku || !Number.isInteger(delta) || delta === 0 || Math.abs(delta) > MAX_STOCK_QTY) throw invalid("invalid sku or delta");
+  const offer = getMerchantOffer(db, p, siteId, sku);
+  if (!offer.track_inventory) throw conflict("inventory tracking is not enabled", "INVENTORY_NOT_TRACKED");
+  const proposedStock = offer.stock_qty + delta;
+  if (proposedStock < 0 || proposedStock > MAX_STOCK_QTY) throw invalid("proposed stock is outside the allowed range");
+  return { schema: "isymarket.inventory-preview/v1", status: "SUGGESTION", site_id: siteId, sku: offer.sku, name: offer.name, stock_unit: offer.stock_unit, current_stock: offer.stock_qty, proposed_stock: proposedStock, delta, expected_revision: offer.revision, requires_human_approval: true, persisted: false, executed: false };
+}
+
+export type InventoryAdjustmentBody = { sku: string; delta: number; reason: "RESTOCK" | "ADJUSTMENT" | "REFUND"; ref_id?: string; idempotency_key: string; expected_revision?: number; expected_stock?: number };
+
+/**
+ * Transactional, idempotent inventory adjustment. Fails closed (409 OUT_OF_STOCK) if balance would go negative.
+ * Only a human merchant adjusts stock directly: an agent token proposes (inventory_approval.ts) and a human approves.
+ */
+export function adjustInventory(db: DB, p: Principal, siteId: string, body: InventoryAdjustmentBody) {
   requireScope(p, "site:write");
+  if (p.kind !== "human" || p.agentProviderId) throw new MarketError(403, "HUMAN_APPROVAL_REQUIRED", "agents propose inventory adjustments; a human merchant approves them");
+  validateAdjustmentBody(body);
+  return db.transaction(() => adjustInventoryInTx(db, p, siteId, body)).immediate();
+}
+
+function validateAdjustmentBody(body: InventoryAdjustmentBody) {
   if (!body.idempotency_key || typeof body.idempotency_key !== "string" || body.idempotency_key.length > 120) {
     throw invalid("idempotency_key is required (max 120 chars)");
   }
@@ -343,16 +370,28 @@ export function adjustInventory(
     throw invalid("delta must be a non-zero integer");
   }
   if (!["RESTOCK", "ADJUSTMENT", "REFUND"].includes(body.reason)) throw invalid("invalid reason");
+  if (body.expected_revision !== undefined && (!Number.isInteger(body.expected_revision) || body.expected_revision < 1)) throw invalid("invalid expected_revision");
+  if (body.expected_stock !== undefined && (!Number.isInteger(body.expected_stock) || body.expected_stock < 0 || body.expected_stock > MAX_STOCK_QTY)) throw invalid("invalid expected_stock");
+}
 
-  return db.transaction(() => {
+/** Caller owns the surrounding IMMEDIATE transaction and has already authorized the principal. */
+export function adjustInventoryInTx(db: DB, p: Principal, siteId: string, body: InventoryAdjustmentBody) {
+  validateAdjustmentBody(body);
+  {
     loadOwnedSite(db, p, siteId);
     const existing = db.query("SELECT * FROM inventory_movements WHERE idempotency_key = ? AND site_id = ?").get(body.idempotency_key, siteId) as Record<string, any> | null;
-    if (existing) return { movement: existing, replayed: true };
+    if (existing) {
+      if (existing.ref_type !== "manual" || existing.sku !== body.sku || existing.delta !== body.delta || existing.reason !== body.reason || (body.ref_id !== undefined && existing.ref_id !== body.ref_id) || (body.expected_stock !== undefined && existing.balance_after - existing.delta !== body.expected_stock)) {
+        throw conflict("idempotency key belongs to a different adjustment", "IDEMPOTENCY_CONFLICT");
+      }
+      return { movement: existing, replayed: true };
+    }
 
-    const offer = db.query("SELECT id, sku, stock_qty FROM merchant_offers WHERE site_id = ? AND sku = ?").get(siteId, body.sku) as
-      | { id: string; sku: string; stock_qty: number }
+    const offer = db.query("SELECT id, sku, stock_qty, revision FROM merchant_offers WHERE site_id = ? AND sku = ?").get(siteId, body.sku) as
+      | { id: string; sku: string; stock_qty: number; revision: number }
       | null;
     if (!offer) throw notFound("offer not found");
+    if ((body.expected_revision !== undefined && offer.revision !== body.expected_revision) || (body.expected_stock !== undefined && offer.stock_qty !== body.expected_stock)) throw conflict("inventory changed since review", "INVENTORY_STALE");
     const next = offer.stock_qty + body.delta;
     if (next < 0) throw conflict(`insufficient stock for ${offer.sku} (available ${offer.stock_qty}, delta ${body.delta})`, "OUT_OF_STOCK");
     if (next > MAX_STOCK_QTY) throw invalid("stock exceeds ceiling");
@@ -366,7 +405,7 @@ export function adjustInventory(
     ).run(mvId, siteId, offer.id, offer.sku, body.delta, next, body.reason, "manual", body.ref_id ?? mvId, body.idempotency_key, p.userId, now);
     appendEvent(db, { actor: p.userId, type: "inventory.adjusted", entity: "merchant_offer", entityId: offer.id, data: { site_id: siteId, sku: offer.sku, delta: body.delta, balance_after: next, reason: body.reason } });
     return { movement: db.query("SELECT * FROM inventory_movements WHERE id = ?").get(mvId), replayed: false };
-  }).immediate();
+  }
 }
 
 /**

@@ -1095,3 +1095,15 @@ html.im-scroll-reveal .im-reveal.is-in {
   .dash-order-money { justify-self: end; }
 }
 .dash-idle { margin: 0; padding-top: var(--s-3); border-top: 1px solid var(--line); font-size: var(--t-sm); color: var(--ink-2); }
+
+/* inventory proposals (agent proposes, merchant approves exact params) */
+.inv-approvals { display: grid; gap: 10px; margin: 0 0 20px; padding: 16px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
+.inv-approvals h3 { margin: 0; }
+.inv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.inv-item { display: grid; gap: 6px; padding: 12px; border-radius: var(--r-sm); background: var(--sunken); }
+.inv-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-variant-numeric: tabular-nums; }
+.inv-note { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.inv-hash { margin: 0; font-family: ui-monospace, monospace; font-size: var(--t-xs); }
+.inv-out pre { max-height: 240px; overflow: auto; }
+.inv-stale { margin: 0; }
+.inv-approvals .notice.danger { background: var(--danger-soft); color: var(--danger); }

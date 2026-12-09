@@ -9,6 +9,7 @@ import { hostingFromEnv } from "../commerce/hosting";
 import { draftModelFromEnv } from "../commerce/assistant";
 import { createConverseAdapter } from "../commerce/conversation";
 import { reapOrphanSessions, workbenchFromEnv } from "../agents/workbench";
+import { expireDueProposals } from "../commerce/inventory_approval";
 import { FixturePeyClient } from "../payments/fixture_pey";
 import { HttpPeyClient } from "../payments/pey_client";
 import { pinPaymentsMode, type PaymentsConfig, type PaymentsMode } from "../payments/payments";
@@ -52,6 +53,10 @@ const siteModel = draftModelFromEnv();
 const workbench = workbenchFromEnv(process.env, dbPath);
 const orphanSessions = reapOrphanSessions(db);
 if (orphanSessions) console.error(`closed ${orphanSessions} agent session(s) left running by a previous process`);
+// Expired inventory proposals: once at start, then every 10 minutes (never keeps the process alive).
+const sweepProposals = () => { try { const n = expireDueProposals(db); if (n) console.error(`expired ${n} inventory proposal(s)`); } catch (e) { console.error("inventory proposal sweep failed:", e); } };
+sweepProposals();
+setInterval(sweepProposals, 10 * 60_000).unref();
 if (workbench.backends.some((b) => b.operatorOnly) && !["127.0.0.1", "localhost", "::1"].includes(hostname))
   throw new Error("operator-only agent backends (codex, claude-code, agy) run on loopback only: set HOST=127.0.0.1");
 const corsOrigins = (process.env.ISYMARKET_CORS_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean);

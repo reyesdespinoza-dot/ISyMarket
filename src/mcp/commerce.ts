@@ -28,6 +28,10 @@ export const READ_ONLY_WORKBENCH_TOOLS = new Set<string>([
   "catalog.list",
   "catalog.get",
   "catalog.search",
+  "inventory.list_low_stock",
+  "inventory.preview_adjustment",
+  "inventory.get_proposal",
+  "inventory.list_proposals",
   "catalog.propose_import",
   "catalog.propose_change",
   "accounting.summary",
@@ -52,6 +56,7 @@ export const OPEN_WORLD_WORKBENCH_TOOLS = new Set<string>([
 ]);
 
 function groupOf(name: string): string {
+  if (name.startsWith("inventory.")) return "inventory";
   if (name.startsWith("catalog.")) return "catalog";
   if (name.startsWith("accounting.")) return "accounting";
   if (name.startsWith("assets.")) return "assets";

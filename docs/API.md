@@ -83,6 +83,11 @@ las comprobaciones de lectura para conservar el flujo de los agentes que editan 
 | `POST /v1/orders/:id/cancel` | comerciante humano | `payment:write` | sólo pedidos OPEN sin cobro en liquidación (`AWAITING_BANK`/`CONFIRMED`) |
 | `GET /v1/sites/:id/customers` · `GET /v1/sites/:id/customers/:id` | comerciante | `site:read` | clientela, notas y saldos derivados |
 | `GET /v1/sites/:id/offers` · `GET /v1/sites/:id/offers/:sku` | comerciante | `site:read` | catálogo e inventario privados |
+| `POST /v1/sites/:id/inventory/adjust` ★ | **humano** | `site:write` | `{sku, delta, reason, idempotency_key, expected_stock?, expected_revision?}`; un token de agente ⇒ `403 HUMAN_APPROVAL_REQUIRED` (debe proponer); `409 INVENTORY_STALE`, `IDEMPOTENCY_CONFLICT`, `OUT_OF_STOCK` |
+| `POST /v1/sites/:id/inventory/proposals` | sí | `site:write` | `{sku, delta, reason: RESTOCK\|ADJUSTMENT, note? ≤280}` ⇒ propuesta `PENDING` con `params_hash` = sha256(canonical(params)); no cambia stock; caduca a las 24 h; máx. 50 pendientes por sitio |
+| `GET /v1/sites/:id/inventory/proposals[?status=]` · `GET …/proposals/:id` | sí | `site:read` | `note` es texto de terceros |
+| `POST /v1/sites/:id/inventory/proposals/:id/decision` | **humano** | `site:write` | `{decision: APPROVE\|REJECT, params_hash}`; el hash debe ser el revisado (`409 PARAMS_MISMATCH`); APPROVE ejecuta una vez en la misma transacción y devuelve `receipt` + `receipt_hash` (repetir ⇒ `replayed:true`); `409 INVENTORY_STALE` (sigue PENDING), `PROPOSAL_EXPIRED`, `PROPOSAL_DECIDED` |
+| `GET /v1/sites/:id/inventory/proposals/:id/receipt` | sí | `site:read` | recalcula `receipt_hash` y lo cruza con el movimiento append-only ⇒ `{verified, checks}` |
 | `GET /v1/sites/:id/accounting/*` | comerciante | `site:read` | libro, resumen, conciliación y exportación |
 | `GET /v1/sites/:id/assets` · `GET /v1/sites/:id/assets/:id` | comerciante | `site:read` | evidencia y decisiones de derechos privadas |
 | `POST /v1/dev/fixture/orders/:id/pay` | — | — | **sólo `PEY_MODE=fixture`**; 404 en otro modo |
