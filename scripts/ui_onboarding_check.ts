@@ -87,8 +87,8 @@ try {
   const spec = (await api("GET", `/v1/sites/${siteId}`, u.token)).json.spec;
   await api("POST", `/v1/sites/${siteId}/spec`, u.token, { ...spec, name: "La Espiga · v2" });
   await page.locator("nav.main").getByRole("button", { name: "Mi negocio" }).click();
-  await page.getByRole("heading", { name: "Mis sitios" }).waitFor();
-  await page.locator(".card.click", { hasText: "/" + checks.proposed_slug }).click();
+  // Since the dashboard redesign, «Mi negocio» opens the store dashboard; the editor is one click away.
+  await page.getByRole("button", { name: "Abrir editor" }).click();
   const [pv2] = await Promise.all([page.waitForEvent("popup"), page.getByRole("button", { name: "Generar vista previa" }).first().click()]);
   watch(pv2);
   await pv2.waitForLoadState();
