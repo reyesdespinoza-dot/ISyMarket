@@ -278,3 +278,22 @@ presenció la confirmación que el webhook ya había hecho. Evidencia completa:
 para comercios de terceros sigue pendiente de acceso productivo y autorización §5.4).
 El webhook público corrió por el túnel HTTPS del operador; la clave y el secreto
 vivieron solo en variables de entorno fuera del repo.
+
+## 2026-12-08 — Ajustes de inventario con aprobación humana vinculada (COMPOSE 002)
+
+**Decisiones**
+- La vista previa (`7828929`) no era aprobación. Ahora un agente **propone** (`inventory_adjustment_proposals`) y un humano **decide** enviando el `params_hash` que revisó. El hash cubre sku, delta, motivo, nota, stock y revisión vistos, stock resultante, proponente, creación y caducidad.
+- Parámetros congelados por trigger desde la inserción; decisiones finales (no se reabren ni se borran).
+- Aprobar ejecuta el movimiento en la misma transacción, con clave `iap:<id>` y `expected_stock/expected_revision`. Si el stock se movió: `409 INVENTORY_STALE` y la propuesta sigue PENDING (el humano la rechaza y pide otra).
+- Cerrado un atajo: un token de agente con `site:write` podía llamar `POST /inventory/adjust` y saltarse la aprobación. Ahora `403 HUMAN_APPROVAL_REQUIRED`.
+- Recibo canónico (`isymarket.inventory-receipt/v1`) con `receipt_hash`; `GET …/receipt` lo recalcula y lo cruza con el movimiento.
+
+**Verificado**
+- `bun test`: 242 pass (3 nuevas en `tests/inventory_approval.test.ts`), `tsc --noEmit` limpio, `scripts/ui_xss_check.ts` PASS.
+- DEMONSTRATED: `scripts/ui_inventory_approval_e2e.ts` (servidor real + MCP HTTP + Chrome headless) PASS; evidencia en `evidence/codia-compose002/inventory_approval/` con `SHA256SUMS`.
+
+**Limitaciones**
+- La tarjeta muestra el stock que vio el agente, no el actual; el desfase se detecta al aprobar (toast), no antes.
+- Propuestas sólo de `RESTOCK`/`ADJUSTMENT`; `REFUND` sigue siendo una operación humana directa.
+- Caducidad evaluada al leer/decidir; no hay barrido periódico que marque EXPIRED.
+

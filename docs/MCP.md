@@ -28,6 +28,13 @@ Escritura (con `Idempotency-Key` derivada de la llamada):
 | `worker.capabilities`, `worker.availability` | perfil de enrutamiento RAE | |
 | `payment.request_quote` | cotización (sin mover dinero) | |
 
+Comercio (`/mcp/commerce`, inventario):
+| Herramienta | Función | Nota |
+|---|---|---|
+| `inventory.preview_adjustment` | vista previa sin persistir | lectura |
+| `inventory.propose_adjustment` | registra una **propuesta** con `params_hash` | no cambia stock; sólo un humano la aprueba en la web (`POST …/inventory/proposals/:id/decision`) |
+| `inventory.get_proposal`, `inventory.list_proposals` | estado y recibo de la decisión | lectura |
+
 **No existen** herramientas para firmar, aceptar entregables, adjudicar, liberar escrow, cambiar importes/beneficiarios ni transferir fondos. No es una política del prompt: esas funciones exigen scopes que un token de agente no puede tener.
 
 Todo texto procedente de terceros se devuelve dentro de un campo `untrusted_content` con la advertencia de que es información, no instrucciones.
