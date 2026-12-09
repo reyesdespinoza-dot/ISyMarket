@@ -683,6 +683,43 @@ CREATE TRIGGER IF NOT EXISTS inventory_movements_no_update BEFORE UPDATE ON inve
   BEGIN SELECT RAISE(ABORT, 'inventory movements are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS inventory_movements_no_delete BEFORE DELETE ON inventory_movements
   BEGIN SELECT RAISE(ABORT, 'inventory movements are append-only'); END;
+-- Agent-proposed stock adjustments. The parameters are frozen at proposal time and bound by
+-- params_hash; only a human decision moves status out of PENDING, exactly once.
+CREATE TABLE IF NOT EXISTS inventory_adjustment_proposals (
+  id                TEXT PRIMARY KEY,
+  site_id           TEXT NOT NULL REFERENCES sites(id),
+  offer_id          TEXT NOT NULL REFERENCES merchant_offers(id),
+  sku               TEXT NOT NULL,
+  delta             INTEGER NOT NULL CHECK (delta <> 0),
+  reason            TEXT NOT NULL CHECK (reason IN ('RESTOCK','ADJUSTMENT')),
+  note              TEXT NOT NULL DEFAULT '',
+  expected_stock    INTEGER NOT NULL CHECK (expected_stock >= 0),
+  expected_revision INTEGER NOT NULL CHECK (expected_revision >= 1),
+  proposed_stock    INTEGER NOT NULL CHECK (proposed_stock >= 0),
+  params_hash       TEXT NOT NULL,
+  status            TEXT NOT NULL CHECK (status IN ('PENDING','APPROVED','REJECTED','EXPIRED')),
+  proposed_by       TEXT NOT NULL REFERENCES users(id),
+  proposed_token_id TEXT NOT NULL,
+  proposed_kind     TEXT NOT NULL,
+  created_at        TEXT NOT NULL,
+  expires_at        TEXT NOT NULL,
+  decided_by        TEXT REFERENCES users(id),
+  decided_at        TEXT,
+  movement_id       TEXT REFERENCES inventory_movements(id),
+  receipt           TEXT,
+  receipt_hash      TEXT
+);
+CREATE INDEX IF NOT EXISTS inventory_adjustment_proposals_site ON inventory_adjustment_proposals(site_id, status, created_at);
+CREATE TRIGGER IF NOT EXISTS inventory_adjustment_proposals_frozen BEFORE UPDATE ON inventory_adjustment_proposals
+  WHEN OLD.status <> 'PENDING'
+    OR NEW.site_id IS NOT OLD.site_id OR NEW.offer_id IS NOT OLD.offer_id OR NEW.sku IS NOT OLD.sku
+    OR NEW.delta IS NOT OLD.delta OR NEW.reason IS NOT OLD.reason OR NEW.note IS NOT OLD.note
+    OR NEW.expected_stock IS NOT OLD.expected_stock OR NEW.expected_revision IS NOT OLD.expected_revision
+    OR NEW.proposed_stock IS NOT OLD.proposed_stock OR NEW.params_hash IS NOT OLD.params_hash
+    OR NEW.proposed_by IS NOT OLD.proposed_by OR NEW.created_at IS NOT OLD.created_at OR NEW.expires_at IS NOT OLD.expires_at
+  BEGIN SELECT RAISE(ABORT, 'inventory proposals are immutable once decided; parameters never change'); END;
+CREATE TRIGGER IF NOT EXISTS inventory_adjustment_proposals_no_delete BEFORE DELETE ON inventory_adjustment_proposals
+  BEGIN SELECT RAISE(ABORT, 'inventory proposals are append-only'); END;
 CREATE TABLE IF NOT EXISTS catalog_imports (
   id              TEXT PRIMARY KEY,
   site_id         TEXT NOT NULL REFERENCES sites(id),

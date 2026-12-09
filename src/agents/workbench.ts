@@ -16,6 +16,7 @@ import {
 } from "../commerce/ai_generation";
 import { THEMES } from "../commerce/sitegen";
 import { getMerchantOffer, listLowStock, listMerchantOffers, previewCsvImport, previewInventoryAdjustment, validateOfferInput } from "../commerce/catalog_engine";
+import { getInventoryProposal, listInventoryProposals, proposeInventoryAdjustment } from "../commerce/inventory_approval";
 import { accountingSummary, listLedgerEntries, reconcileSiteLedger } from "../commerce/accounting";
 import { FixtureAssetProvider, getAsset, MAX_IMAGE_BYTES, OpenverseAssetProvider, searchAssetCandidates, WikimediaCommonsAssetProvider } from "../commerce/assets";
 import { getSiteDocument, patchSiteDocument, undoRedoSiteDocument } from "../commerce/document";
@@ -227,6 +228,24 @@ export const EXTENDED_WORKBENCH_TOOLS: ToolDef[] = [
     description: "Preview a stock adjustment against current tracked inventory; no mutation, reservation, or approval is created.",
     parameters: obj({ sku: { type: "string" }, delta: { type: "integer" } }, ["sku", "delta"]),
     run: (db, p, siteId, args) => previewInventoryAdjustment(db, p, siteId, args.sku as string, args.delta as number),
+  },
+  {
+    name: "inventory.propose_adjustment",
+    description: "Record a stock adjustment PROPOSAL for the merchant to review. Never changes stock: a human approves the exact parameters (params_hash) and only then it executes. note is shown to the merchant as plain text.",
+    parameters: obj({ sku: { type: "string" }, delta: { type: "integer" }, reason: { type: "string", enum: ["RESTOCK", "ADJUSTMENT"] }, note: { type: "string", maxLength: 280 } }, ["sku", "delta"]),
+    run: (db, p, siteId, args) => proposeInventoryAdjustment(db, p, siteId, args),
+  },
+  {
+    name: "inventory.get_proposal",
+    description: "Read one inventory proposal and its decision status (read-only).",
+    parameters: obj({ proposal_id: { type: "string" } }, ["proposal_id"]),
+    run: (db, p, siteId, args) => getInventoryProposal(db, p, siteId, String(args.proposal_id ?? "")),
+  },
+  {
+    name: "inventory.list_proposals",
+    description: "List inventory proposals for this site, optionally by status (read-only).",
+    parameters: obj({ status: { type: "string", enum: ["PENDING", "APPROVED", "REJECTED", "EXPIRED"] }, limit: { type: "integer", minimum: 1, maximum: 200 } }, []),
+    run: (db, p, siteId, args) => listInventoryProposals(db, p, siteId, { status: args.status as string | undefined, limit: args.limit as number | undefined }),
   },
   {
     name: "catalog.get",
