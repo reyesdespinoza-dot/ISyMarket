@@ -1,0 +1,46 @@
+name: CI
+
+# Hundreds of green unit tests did not catch a broken preview button and a missing QR
+# (9cd80c3): the browser gates below drive the real UI in Chrome and must stay green too.
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CHROME: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+      - run: bun install --frozen-lockfile
+      - name: Typecheck
+        run: bunx tsc --noEmit
+      - name: Unit and API tests
+        run: bun test
+      - name: UI gate · storefront order + CoDi QR
+        run: timeout 180 bun run scripts/ui_store_check.ts "$RUNNER_TEMP/ui_store"
+      - name: UI gate · contract payment
+        run: timeout 180 bun run scripts/ui_payment_check.ts "$RUNNER_TEMP/ui_payment"
+      - name: UI gate · onboarding, preview, publish, rollback
+        run: timeout 180 bun run scripts/ui_onboarding_check.ts "$RUNNER_TEMP/ui_onboarding"
+      - name: UI gate · XSS
+        run: timeout 180 bun run scripts/ui_xss_check.ts "$RUNNER_TEMP/xss"
+      - name: UI gate · inventory approval
+        run: timeout 180 bun run scripts/ui_inventory_approval_e2e.ts
+      - name: Keep screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-gates
+          path: ${{ runner.temp }}/ui_*
+          if-no-files-found: ignore

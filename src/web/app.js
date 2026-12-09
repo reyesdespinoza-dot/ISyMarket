@@ -95,7 +95,11 @@ const run = (fn) => async (e) => {
 };
 const formData = (f) => Object.fromEntries(new FormData(f).entries());
 const safeUrl = (url) => /^https:\/\//i.test(String(url || "")) ? String(url) : null;
-const normalizeQrImage = (value) => /^data:image\/(?:png|jpeg|jpg|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(String(value || "")) ? String(value) : /^[A-Za-z0-9+/=]+$/.test(String(value || "")) ? "data:image/png;base64," + value : null;
+// QR images only ever go into <img src>, where SVG cannot run scripts. SVG is still accepted only in
+// test mode (the pey fixture draws an SVG placeholder); real pey QRs are PNG.
+const QR_DATA_URI = /^data:image\/(?:png|jpeg|jpg);base64,[A-Za-z0-9+/=]+$/;
+const QR_FIXTURE_SVG = /^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/;
+const normalizeQrImage = (value) => QR_DATA_URI.test(String(value || "")) || (!CONFIG.payments_real && QR_FIXTURE_SVG.test(String(value || ""))) ? String(value) : /^[A-Za-z0-9+/=]+$/.test(String(value || "")) ? "data:image/png;base64," + value : null;
 const openPreview = (url) => { const safe = linkUrl(url); if (safe) window.open(safe, "_blank", "noopener"); else toast("La vista previa no tiene un enlace válido", "error"); };
 // A relative path served by this app (/s/slug/, /tienda/slug): same-origin, no scheme, no "//" host.
 const appPath = (p) => { const v = String(p || ""); return /^\/[^/\\]/.test(v) && !v.includes("..") ? v : null; };
