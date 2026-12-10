@@ -171,6 +171,25 @@ describe("rate limits (S09)", () => {
     const s2 = await app(new Request("http://t/v1/users", { method: "POST", headers: { "x-forwarded-for": "2.2.2.2" }, body: JSON.stringify({ handle: "bbb" }) }));
     expect([s1.status, s2.status]).toEqual([201, 429]);
   });
+
+  test("trustProxy keys on the right-most X-Forwarded-For hop: a forged left part does not reset the limit", async () => {
+    const app = createApp(openDb(":memory:"), { devSignup: true, trustProxy: true, limits: { signup: { max: 2, windowS: 600 } } });
+    const codes: number[] = [];
+    // The client forges the left part; the proxy appends the address it really saw (203.0.113.7).
+    for (let i = 0; i < 4; i++) codes.push((await app(new Request("http://t/v1/users", { method: "POST", headers: { "x-forwarded-for": `10.0.0.${i}, 203.0.113.7` }, body: JSON.stringify({ handle: "spam" + i }) }))).status);
+    expect(codes).toEqual([201, 201, 429, 429]);
+  });
+
+  test("behind a proxy, one client's auth failures do not lock out another client", async () => {
+    const app = createApp(openDb(":memory:"), { devSignup: true, trustProxy: true, limits: { authFail: { max: 3, windowS: 600 } } });
+    const proxy = { requestIP: () => ({ address: "172.17.0.1" }) }; // every request arrives from the proxy
+    const call = (xff: string, token?: string, method = "GET", body?: unknown) =>
+      app(new Request("http://t" + (body ? "/v1/users" : "/v1/me"), { method, headers: { "x-forwarded-for": xff, ...(token ? { authorization: "Bearer " + token } : {}) }, body: body ? JSON.stringify(body) : undefined }), proxy);
+    const merchant = await (await call("198.51.100.20", undefined, "POST", { handle: "panaderia" })).json();
+    for (let i = 0; i < 3; i++) expect((await call("198.51.100.66", "ism_" + "x".repeat(43))).status).toBe(401);
+    expect((await call("198.51.100.66", "ism_" + "x".repeat(43))).status).toBe(429);
+    expect((await call("198.51.100.20", merchant.token)).status).toBe(200);
+  });
 });
 
 describe("migration from a phase-2 database", () => {
