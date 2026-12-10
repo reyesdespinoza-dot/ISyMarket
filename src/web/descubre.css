@@ -176,7 +176,8 @@ h1, h2 { font-family: var(--serif); line-height: 1.12; margin: 0 0 .5rem; font-w
   display: inline-flex; align-items: center; gap: 10px;
   min-height: 54px; padding: 0 26px;
   border: 0; border-radius: var(--r-pill, 999px);
-  background: var(--accent, #47e59a); color: #052e22;
+  /* Contraste: texto oscuro sobre --accent (#0d5c50) daba 1.88:1; claro da ≥7:1 (WCAG AA). */
+  background: var(--accent, #0d5c50); color: var(--accent-ink, #fffdf9);
   font-family: var(--sans); font-size: 1.12rem; font-weight: 700;
   cursor: pointer;
   box-shadow: 0 8px 24px rgba(13, 92, 80, .25);
