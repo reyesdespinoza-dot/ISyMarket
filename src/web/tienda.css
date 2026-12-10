@@ -157,6 +157,7 @@ body.shop button:disabled:not([aria-busy="true"]):hover { border-color: var(--li
 /* ---------- footer promise */
 .shop-foot { margin-top: var(--s-6); padding: var(--s-4) 0 var(--s-6); border-top: 1px solid var(--line); font-size: var(--t-sm); color: var(--ink-2); }
 .shop-foot p { margin: 0; max-width: 66ch; text-wrap: pretty; }
+.shop-foot-link { display: inline-flex; align-items: center; min-height: 44px; color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 
 /* ---------- loading skeleton (geometry mirrors the real rows) */
 .prod.sk .sk-thumb { width: 64px; height: 64px; border-radius: var(--r-md); }
