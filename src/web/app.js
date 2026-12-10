@@ -2,6 +2,11 @@
 // task descriptions, bids, deliverables, product names and agent output are untrusted content.
 // Icons are CSS masks (no <svg>/<img> markup in #view), so injected markup stays detectable.
 
+// Hackatón §6 «Cobrar con CoDi»: encoder de QR (paulmillr/qr, ver licencia en qr.js).
+// Los QR presenciales codifican URLs REALES de la tienda publicada; el QR CoDi con importe
+// lo genera Pey por operación cuando el cliente paga. Ningún QR marca pagos por escaneo.
+import { encodeQR } from "/qr.js";
+
 const $ = (s) => document.querySelector(s);
 const view = $("#view");
 const store = {
@@ -1596,6 +1601,40 @@ function tillTab(ctx) {
       err,
       h("button", { class: "primary", onclick: save }, "Guardar De vecinito"));
   };
+  // Hackatón §6: pinta el QR en <canvas> desde la matriz cruda (nunca innerHTML, cero markup inyectado).
+  const qrCanvas = (url) => {
+    const bits = encodeQR(url, "raw", { ecc: "medium", border: 4 });
+    const px = 8;
+    const c = document.createElement("canvas");
+    c.width = c.height = bits.length * px;
+    c.className = "qr-canvas";
+    c.setAttribute("role", "img");
+    c.setAttribute("aria-label", "Código QR del enlace " + url);
+    const g = c.getContext("2d");
+    g.fillStyle = "#fff";
+    g.fillRect(0, 0, c.width, c.height);
+    g.fillStyle = "#000";
+    bits.forEach((row, y) => row.forEach((on, x) => { if (on) g.fillRect(x * px, y * px, px, px); }));
+    return c;
+  };
+  const codiCard = () => {
+    const storeUrl = `${location.origin}/tienda/${s.slug}`;
+    const box = h("div", { class: "qr-box" });
+    const show = (url, label) => box.replaceChildren(qrCanvas(url), h("p", { class: "meta" }, label), h("a", { class: "meta", href: url, target: "_blank", rel: "noopener" }, url));
+    const summary = h("summary", {}, "Cobrar con CoDi — QR presencial para imprimir o mostrar");
+    if (s.status !== "PUBLISHED")
+      return h("details", { class: "codi-qr" }, summary, h("p", { class: "meta" }, "Publica tu tienda para activar los QR: llevan a tu catálogo en línea."));
+    show(storeUrl, "QR del establecimiento (B): abre tu tienda completa; el cliente arma su pedido y paga con CoDi.");
+    const chips = [h("button", { class: "ghost", onclick: () => show(storeUrl, "QR del establecimiento (B): abre tu tienda completa; el cliente arma su pedido y paga con CoDi.") }, "Tienda completa")];
+    for (const p of s.products) {
+      const url = `${storeUrl}?sku=${encodeURIComponent(p.sku)}`;
+      chips.push(h("button", { class: "ghost", onclick: () => show(url, `QR de «${p.name}» (A): lo agrega directo al carrito; el cliente paga con CoDi.`) }, p.name));
+    }
+    return h("details", { class: "codi-qr" }, summary,
+      h("p", { class: "meta" }, "Escanea y paga: el QR abre tu tienda real; al pagar, Pey genera el QR CoDi con el importe exacto por operación. Escanear no cobra ni marca nada."),
+      h("div", { class: "quick" }, chips),
+      box);
+  };
   const ordersView = orders.length
     ? h("div", { class: "table-wrap" }, h("table", { class: "orders" },
         h("thead", {}, h("tr", {}, h("th", {}, "Cuándo"), h("th", {}, "Canal"), h("th", {}, "Concepto"), h("th", {}, "Estado"), h("th", {}, "Tiempo / preparación"), h("th", { style: "text-align:right" }, "Total"))),
@@ -1616,6 +1655,8 @@ function tillTab(ctx) {
       h("span", {}, "Acordar tiempo de preparación antes de cobrar (pedidos en línea)")),
     // Hackatón §9 «De vecinito»: disponibilidad, radio, horario y capacidad. Sin cargo obligatorio.
     vecinitoCard(),
+    // Hackatón §6 «Cobrar con CoDi»: QR presencial A (por producto) y B (establecimiento).
+    codiCard(),
     ordersView);
 }
 

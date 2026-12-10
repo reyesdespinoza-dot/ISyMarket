@@ -1126,3 +1126,11 @@ html.im-scroll-reveal .im-reveal.is-in {
 .order-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .order-actions .quick-min { padding: 3px 8px; font-size: var(--t-xs, 12px); }
 .order-actions input.min { width: 64px; }
+
+/* ---- Hackaton 6 "Cobrar con CoDi": QR presencial. QR canvas, sin markup inyectado. ---- */
+.codi-qr { border: 1px solid rgba(0,0,0,.12); border-radius: 12px; padding: 10px 14px; margin: 0 0 14px; }
+.codi-qr summary { cursor: pointer; font-weight: 600; }
+.codi-qr .quick { margin: 10px 0; }
+.qr-box { display: grid; justify-items: center; gap: 8px; padding: 12px 0 4px; }
+.qr-canvas { border: 1px solid rgba(0,0,0,.12); border-radius: 8px; image-rendering: pixelated; max-width: 100%; height: auto; }
+.qr-box a { word-break: break-all; }
