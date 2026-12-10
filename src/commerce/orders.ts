@@ -46,6 +46,18 @@ export const NEGOTIATION_WINDOW_MS = 15 * 60_000;
 // Quick options for the merchant's time picker (custom values are validated 10..240 by the DB too).
 export const PREP_QUICK_OPTIONS = [10, 20, 30, 40, 50, 60] as const;
 
+/**
+ * Hackatón §10 «¿Para el chesco?»: gratificación voluntaria del comprador en centavos.
+ * Sin mínimos, sin sugerencias, sin precarga; vacío = 0. Nunca condiciona el servicio
+ * (no toca prioridad, inventario ni negociación) — sólo se suma al total a cobrar.
+ */
+function parseTipCents(raw: unknown): number {
+  if (raw === null || raw === undefined || raw === "") return 0;
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0 || raw > MAX_ORDER_CENTS)
+    throw invalid("tip_cents must be an integer of cents between 0 and 500000");
+  return raw;
+}
+
 function newOrderToken() {
   return "ord_tok_" + Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("base64url");
 }
@@ -86,6 +98,7 @@ function publicView(db: DB, o: Record<string, any>) {
     discount_cents: o.discount_cents ?? 0,
     tax_cents: o.tax_cents ?? 0,
     shipping_cents: o.shipping_cents ?? 0,
+    tip_cents: o.tip_cents ?? 0,
     delivery: typeof o.delivery === "string" && o.delivery ? JSON.parse(o.delivery) : {},
     total_cents: o.total_cents,
     paid_cents: o.paid_cents ?? 0,
@@ -281,7 +294,8 @@ export function quoteOnlineOrder(db: DB, slug: string, body: Record<string, unkn
   const { items, total: subtotal, bySku } = priceFromCatalog(snap.products, body.items);
   const { shipping_cents, delivery } = computeDelivery(snap.spec.shipping, body.delivery, items, bySku, subtotal);
   const tax_cents = computeInclusiveTaxCents(items, offerTaxRatesBySku(db, s.id));
-  const total_cents = subtotal + shipping_cents;
+  const tip_cents = parseTipCents(body.tip_cents);
+  const total_cents = subtotal + shipping_cents + tip_cents;
   return {
     slug: s.slug,
     site_version_id: snap.versionId,
@@ -292,6 +306,7 @@ export function quoteOnlineOrder(db: DB, slug: string, body: Record<string, unkn
     discount_cents: 0,
     tax_cents,
     shipping_cents,
+    tip_cents,
     delivery,
     total_cents,
   };
@@ -315,7 +330,8 @@ export function createOnlineOrder(db: DB, slug: string, body: Record<string, unk
     const { items, total: subtotal, bySku } = priceFromCatalog(snap.products, body.items);
     const { shipping_cents, delivery } = computeDelivery(snap.spec.shipping, body.delivery, items, bySku, subtotal);
     const taxCents = computeInclusiveTaxCents(items, offerTaxRatesBySku(db, s.id));
-    const total = subtotal + shipping_cents;
+    const tipCents = parseTipCents(body.tip_cents);
+    const total = subtotal + shipping_cents + tipCents;
     if (total > MAX_ORDER_CENTS) throw invalid("order total exceeds the per-order ceiling");
     const open = (db.query("SELECT COUNT(*) AS n FROM orders WHERE site_id = ? AND status = 'OPEN' AND created_at > ?").get(s.id, new Date(Date.now() - 3600_000).toISOString()) as { n: number }).n;
     if (open >= 500) throw new MarketError(429, "STORE_BUSY", "too many open orders for this store; try again later");
@@ -323,9 +339,9 @@ export function createOnlineOrder(db: DB, slug: string, body: Record<string, unk
     const now = nowIso();
     const reservationExpiresAt = new Date(Date.now() + ONLINE_ORDER_RESERVATION_TTL_MS).toISOString();
     db.query(
-      `INSERT INTO orders (id, site_id, site_version_id, channel, currency, items, subtotal_cents, discount_cents, tax_cents, shipping_cents, delivery, total_cents, concept, note, access_hash, status, created_by, reservation_expires_at, inventory_costs, created_at, updated_at)
-       VALUES (?,?,?,'ONLINE','MXN',?,?,0,?,?,?,?,?,?,?,'OPEN',NULL,?,'[]',?,?)`,
-    ).run(id, s.id, snap.versionId, JSON.stringify(items), subtotal, taxCents, shipping_cents, JSON.stringify(delivery), total, `${snap.spec.name}`.slice(0, 30), cleanNote(body.note), sha256Hex("isymarket-order:" + token), reservationExpiresAt, now, now);
+      `INSERT INTO orders (id, site_id, site_version_id, channel, currency, items, subtotal_cents, discount_cents, tax_cents, shipping_cents, tip_cents, delivery, total_cents, concept, note, access_hash, status, created_by, reservation_expires_at, inventory_costs, created_at, updated_at)
+       VALUES (?,?,?,'ONLINE','MXN',?,?,0,?,?,?,?,?,?,?,?,'OPEN',NULL,?,'[]',?,?)`,
+    ).run(id, s.id, snap.versionId, JSON.stringify(items), subtotal, taxCents, shipping_cents, tipCents, JSON.stringify(delivery), total, `${snap.spec.name}`.slice(0, 30), cleanNote(body.note), sha256Hex("isymarket-order:" + token), reservationExpiresAt, now, now);
     const costInfo = reserveOnlineOrderInventoryInTx(db, s.id, id, items, reservationExpiresAt, "public");
     db.query("UPDATE orders SET inventory_costs = ? WHERE id = ?").run(JSON.stringify(costInfo), id);
     // Hackatón §4: «¡Te están tocando!» nace con la solicitud; sólo una respuesta
@@ -343,6 +359,7 @@ export function createOnlineOrder(db: DB, slug: string, body: Record<string, unk
         subtotal_cents: subtotal,
         tax_cents: taxCents,
         shipping_cents,
+        tip_cents: tipCents,
         total_cents: total,
         reservation_expires_at: reservationExpiresAt,
       },

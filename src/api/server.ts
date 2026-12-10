@@ -16,7 +16,7 @@ import { mintAgentToken, mintDelegateToken, registerUser, whoami } from "../mark
 import { heartbeat, inspectContract, listMyEvents, paymentQuote, reportProgress, requestAcceptance, setWorkerAvailability, setWorkerCapabilities, taskFeedback, taskStatus, workerStatus } from "../market/work";
 import { awardBid, getTask, listBids, listTasks, publishTask, submitBid } from "../market/tasks";
 import type { FixturePeyClient } from "../payments/fixture_pey";
-import { buildVersion, createSite, getSite, listDeploys, listMySites, listSiteMedia, listVersions, previewLink, publicCatalog, publishSite, renderDraftDocumentPreview, rollbackSite, servePreviewFile, servePublicFile, serveSiteMedia, setProducts, setSiteNegotiation, updateSite, uploadSiteMedia } from "../commerce/sites";
+import { buildVersion, createSite, getSite, listDeploys, listMySites, listSiteMedia, listVersions, previewLink, publicCatalog, publishSite, renderDraftDocumentPreview, rollbackSite, servePreviewFile, servePublicFile, serveSiteMedia, setProducts, setSiteNegotiation, setSiteVecinito, updateSite, uploadSiteMedia } from "../commerce/sites";
 import { compileDocumentToHtml, getSiteDocument, patchSiteDocument, undoRedoSiteDocument } from "../commerce/document";
 import { FRAMEWORK_REGISTRY } from "../commerce/design_engine";
 import { applyTemplateToSite, getTemplateDetails, listTemplates, previewTemplateForSite, serveTemplatePreview, serveTemplateThumbnail } from "../commerce/templates";
@@ -210,6 +210,8 @@ r("POST", "/v1/sites/:id/negotiation", ({ db, principal, params, body }) => setS
 // Hackatón §4: notificaciones persistentes «¡Te están tocando!» — listar NO responde nada.
 r("GET", "/v1/sites/:id/notifications", ({ db, principal, params }) => listSiteNotifications(db, principal(), params[0]!));
 r("POST", "/v1/sites/:id/notifications/:id/read", ({ db, principal, params }) => markSiteNotificationRead(db, principal(), params[0]!, params[1]!));
+// Hackatón §9 «De vecinito»: el comerciante declara cobertura, horario, capacidad y tiempo.
+r("POST", "/v1/sites/:id/vecinito", ({ db, principal, params, body }) => setSiteVecinito(db, principal(), params[0]!, body), true, true);
 r("POST", "/v1/sites/:id/products", ({ db, principal, params, body }) => setProducts(db, principal(), params[0]!, body), true, true);
 r("GET", "/v1/sites/:id/media", ({ db, principal, params }) => ({ media: listSiteMedia(db, principal(), params[0]!) }));
 // ---- Template Library v1 & Visual Document Engine

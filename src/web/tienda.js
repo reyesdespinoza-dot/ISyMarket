@@ -17,6 +17,8 @@ function h(tag, attrs = {}, ...kids) {
 }
 const icon = (name) => h("span", { class: "i i-" + name, "aria-hidden": "true" });
 const mxn = (c) => (c / 100).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " MXN";
+/** Hackatón §9: radio de «De vecinito» en texto legible (metros o kilómetros). */
+const vecinitoRadiusKm = (cat) => { const m = Number(cat.vecinito?.radius_m) || 0; return m >= 1000 ? `${(m / 1000).toLocaleString("es-MX")} km a la redonda` : `${m} m a la redonda`; };
 const folio = (id) => String(id || "").slice(-8).toUpperCase();
 
 let toastTimer = null;
@@ -190,6 +192,31 @@ async function store(slug) {
   const total = h("strong", {}, mxn(0));
   const go = h("button", { class: "primary", disabled: true, type: "button" }, "Pedir y pagar");
 
+  // ---------- Hackatón §10 «¿Para el chesco?» — UI exacta del brief ----------
+  // ◉ «¡Sí, para el chesco! 😊» (sin importe al elegirlo) + «¿Cuánto?» con placeholder
+  // translúcido y MXN a la derecha · ○ «Sin gratificación 😢». Numérico ≥ 0, hasta 2
+  // decimales, sin mínimos, sin sugerencias, sin precarga; vacío = 0; total en vivo.
+  const tipField = h("input", { class: "tip-amount", type: "text", inputmode: "decimal", placeholder: "¿Cuánto?", "aria-label": "Cantidad para el chesco en pesos", maxlength: "9", disabled: true });
+  const tipYes = h("input", { type: "radio", name: "chesco", id: "chesco-yes" });
+  const tipNo = h("input", { type: "radio", name: "chesco", id: "chesco-no", checked: true });
+  const tipHowWrap = h("div", { class: "tip-how", hidden: true }, h("label", { for: "tip-amount" }, "¿Cuánto?"), h("div", { class: "tip-affix" }, tipField, h("span", { class: "tip-mxn", "aria-hidden": "true" }, "MXN")));
+  const chesco = h("fieldset", { class: "chesco" },
+    h("legend", {}, "¿Para el chesco?"),
+    h("label", { class: "tip-opt" }, tipYes, h("span", {}, "¡Sí, para el chesco! 😊")),
+    tipHowWrap,
+    h("label", { class: "tip-opt" }, tipNo, h("span", {}, "Sin gratificación 😢")));
+  const tipCentsNow = () => {
+    if (!tipYes.checked) return 0;
+    const raw = tipField.value.trim().replace(",", ".");
+    if (raw === "") return 0; // vacío = 0
+    if (!/^\d{1,7}(\.\d{1,2})?$/.test(raw)) return NaN; // ≥ 0, hasta 2 decimales
+    return Math.round(Number(raw) * 100);
+  };
+  const tipOk = () => { const c = tipCentsNow(); return Number.isInteger(c) && c >= 0; };
+  tipYes.addEventListener("change", () => { if (tipYes.checked) { tipHowWrap.hidden = false; tipField.disabled = false; tipField.focus(); } refresh(); });
+  tipNo.addEventListener("change", () => { if (tipNo.checked) { tipHowWrap.hidden = true; tipField.disabled = true; refresh(); } });
+  tipField.addEventListener("input", refresh);
+
   const deliveryLabel = (shipCents) => {
     if (!shipping?.delivery_enabled || deliveryMode !== "DELIVERY") return "Recoger en tienda";
     return shipCents ? `Envío ${mxn(shipCents)}` : "Envío gratis";
@@ -206,11 +233,13 @@ async function store(slug) {
       deliveryWarn.textContent = hasNonShippable ? "Tu carrito incluye productos que solo se recogen en tienda." : (shipping.notes || "");
     }
     const shipCents = shipping?.delivery_enabled && deliveryMode === "DELIVERY" && subtotal > 0 ? (shipping.free_over_cents != null && subtotal >= shipping.free_over_cents ? 0 : (shipping.flat_fee_cents || 0)) : 0;
-    total.textContent = mxn(subtotal + shipCents);
+    // §10: total en vivo — el chesco se suma al vuelo; vacío cuenta como 0.
+    const tip = tipCentsNow();
+    total.textContent = mxn(subtotal + shipCents + (Number.isInteger(tip) ? tip : 0));
     subLine.textContent = count
       ? `${count} artículo${count === 1 ? "" : "s"} · ${deliveryLabel(shipCents)}`
       : "Elige un producto del catálogo para pagar.";
-    go.disabled = subtotal === 0;
+    go.disabled = subtotal === 0 || !tipOk();
   };
   pickupBtn.addEventListener("click", () => { deliveryMode = "PICKUP"; refresh(); });
   deliveryBtn.addEventListener("click", () => { if (!deliveryBtn.disabled) { deliveryMode = "DELIVERY"; refresh(); } });
@@ -234,6 +263,10 @@ async function store(slug) {
   go.addEventListener("click", safe(async () => {
     const items = [...cart.values()].map((it) => ({ sku: it.sku, qty: it.qty, ...(it.variant ? { variant: it.variant } : {}) }));
     const payload = { items };
+    // §10: propina voluntaria — vacío = 0, hasta 2 decimales, ≥ 0.
+    if (!tipOk()) { fieldError(tipField, "Escribe el chesco con hasta 2 decimales, por ejemplo 15.50", "tip-amount-error"); tipField.focus(); return; }
+    clearFieldError(tipField, "tip-amount-error");
+    payload.tip_cents = tipCentsNow();
     if (shipping?.delivery_enabled && deliveryMode === "DELIVERY") {
       const addr = addrInput.value.trim();
       if (addr.length < 5) { fieldError(addrInput, "Escribe una dirección de al menos 5 caracteres.", "delivery-address-error"); addrInput.focus(); return; }
@@ -259,7 +292,13 @@ async function store(slug) {
     }));
   }
   if (shipping?.delivery_enabled) sections.push(h("div", { class: "delivery-box" }, h("strong", {}, "Entrega"), h("div", { class: "delivery-modes" }, pickupBtn, deliveryBtn), deliveryWarn, addrWrap));
-  if (products.length) sections.push(h("div", { class: "cart" }, h("div", { class: "cart-summary" }, h("span", { class: "cart-label" }, "Total"), total), go, subLine));
+  // §9: badge «De vecinito» cuando el comerciante activó su disponibilidad de proximidad.
+  if (cat.vecinito?.enabled) sections.push(h("div", { class: "vecinito-box" },
+    h("strong", {}, "De vecinito 🏘️"),
+    h("span", { class: "badge-vecinito" }, "De vecinito"),
+    h("p", { class: "delivery-note" }, `Cobertura: ${vecinitoRadiusKm(cat)} · Capacidad: ${cat.vecinito.capacity} pedidos al mismo tiempo · Tiempo prometido: ${cat.vecinito.prep_minutes} minutos${cat.vecinito.hours ? ` · Horario: ${cat.vecinito.hours}` : ""}`),
+    h("p", { class: "delivery-note" }, "Sin cargo obligatorio por pedirle a tu vecino. Si quieres, le dejas un chesco abajo; es voluntario y no cambia tu lugar en la fila.")));
+  if (products.length) sections.push(h("div", { class: "cart" }, h("div", { class: "cart-summary" }, h("span", { class: "cart-label" }, "Total"), total), chesco, go, subLine));
   main.replaceChildren(...sections);
   refresh();
   finish();
@@ -419,6 +458,17 @@ async function renderReceiptPng(order, receiptData) {
   ctx.lineWidth = 1.5;
   ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(width - pad, y); ctx.stroke();
 
+  // Hackatón §10: el chesco aparece como línea propia cuando el cliente dejó gratificación.
+  if (order.tip_cents > 0) {
+    y += 22;
+    ctx.fillStyle = "#0f172a";
+    ctx.font = "600 14px Inter, system-ui, sans-serif";
+    ctx.fillText("Chesco 😊", pad, y);
+    ctx.textAlign = "right";
+    ctx.fillText(mxn(order.tip_cents), width - pad, y);
+    ctx.textAlign = "left";
+  }
+
   y += 28;
   ctx.fillStyle = "#0f172a";
   ctx.font = "700 16px Inter, system-ui, sans-serif";
@@ -449,6 +499,7 @@ function receiptShareText(order, receiptData) {
     `Comprobante de pago · ${order.store?.name || "ISyMarket"}`,
     `Folio: ${folio(order.id)}`,
     `Total: ${mxn(order.total_cents)} (${s.payment_method === "CARD" ? "Tarjeta" : "CoDi / Pey"})`,
+    order.tip_cents > 0 ? `Chesco 😊: ${mxn(order.tip_cents)}` : "",
     s.transaction_id ? `Transacción pey: ${s.transaction_id}` : "",
     hash ? `SHA-256: ${hash}…` : "",
     items ? `\nDetalle:\n${items}` : "",
@@ -501,7 +552,9 @@ async function orderPage(id) {
   const lines = h("table", { class: "lines" },
     h("caption", { class: "sr" }, "Resumen del pedido"),
     h("thead", { class: "sr" }, h("tr", {}, h("th", { scope: "col" }, "Producto"), h("th", { scope: "col" }, "Importe"))),
-    h("tbody", {}, ...itemRows, h("tr", {}, h("td", {}, h("b", {}, "Total")), h("td", {}, h("b", {}, mxn(o.total_cents))))));
+    h("tbody", {}, ...itemRows,
+      o.tip_cents > 0 ? h("tr", { class: "tip-row" }, h("td", {}, "Chesco 😊"), h("td", {}, mxn(o.tip_cents))) : null,
+      h("tr", {}, h("td", {}, h("b", {}, "Total")), h("td", {}, h("b", {}, mxn(o.total_cents))))));
 
   const statusText = { OPEN: "Pendiente de pago", PAID: "Pagado · confirmado por pey", CANCELLED: "Cancelado" }[o.status] || o.status;
   const pill = h("span", { id: "order-status", class: "status-pill " + o.status, "aria-live": "polite" }, statusText);

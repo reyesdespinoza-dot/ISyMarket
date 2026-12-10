@@ -1566,6 +1566,36 @@ function tillTab(ctx) {
     toast(e.target.checked ? "Acordar tiempo activado: los pedidos en línea se cobran sólo cuando el cliente acepta el tiempo" : "Negociación apagada: los pedidos en línea se cobran como antes");
     route("site", id, { tab: "till" });
   }) });
+  // §9 «De vecinito»: el comerciante declara su disponibilidad de proximidad.
+  const vOn = h("input", { type: "checkbox", checked: s.vecinito_enabled === 1 });
+  const vRadius = h("input", { type: "number", min: "100", max: "10000", step: "10", value: s.vecinito_radius_m ?? 500, "aria-label": "Radio de cobertura en metros" });
+  const vCap = h("input", { type: "number", min: "1", max: "100", step: "1", value: s.vecinito_capacity ?? 3, "aria-label": "Capacidad de pedidos simultáneos" });
+  const vPrep = h("input", { type: "number", min: "10", max: "240", step: "5", value: s.vecinito_prep_minutes ?? 30, "aria-label": "Minutos prometidos" });
+  const vHours = h("input", { type: "text", maxlength: "120", value: s.vecinito_hours ?? "", placeholder: "Lunes a sábado, 9:00 a 20:00", "aria-label": "Horario de De vecinito" });
+  const vecinitoCard = () => {
+    const err = h("p", { class: "field-error", hidden: true });
+    const save = run(async () => {
+      const on = vOn.checked;
+      const radius = Math.round(Number(vRadius.value || 0)), cap = Math.round(Number(vCap.value || 0)), prep = Math.round(Number(vPrep.value || 0));
+      if (on && (!(radius >= 100 && radius <= 10000) || !(cap >= 1 && cap <= 100) || !(prep >= 10 && prep <= 240))) {
+        err.hidden = false; err.textContent = "Para activar: radio 100–10,000 m, capacidad 1–100, minutos 10–240."; return;
+      }
+      err.hidden = true;
+      await api("POST", `/v1/sites/${id}/vecinito`, { vecinito_enabled: on, vecinito_radius_m: on ? radius : null, vecinito_capacity: on ? cap : null, vecinito_prep_minutes: on ? prep : null, vecinito_hours: vHours.value.trim() || null });
+      toast(on ? "De vecinito activado: tus vecinos ya ven tu cobertura" : "De vecinito apagado");
+      route("site", id, { tab: "till" });
+    });
+    return h("details", { class: "vecinito-config" },
+      h("summary", {}, "De vecinito ", vOn.checked ? "· activo" : "", " — comercio de proximidad (opcional, sin cargo)"),
+      h("div", { class: "fields", style: "grid-template-columns:repeat(auto-fit,minmax(140px,1fr));margin:10px 0" },
+        h("label", {}, "Radio (metros)", vRadius),
+        h("label", {}, "Capacidad (pedidos a la vez)", vCap),
+        h("label", {}, "Tiempo prometido (minutos)", vPrep),
+        h("label", {}, "Horario", vHours)),
+      h("label", { style: "display:flex;gap:8px;align-items:center;margin:0 0 10px" }, vOn, h("span", {}, "Activar «De vecinito» en mi tienda")),
+      err,
+      h("button", { class: "primary", onclick: save }, "Guardar De vecinito"));
+  };
   const ordersView = orders.length
     ? h("div", { class: "table-wrap" }, h("table", { class: "orders" },
         h("thead", {}, h("tr", {}, h("th", {}, "Cuándo"), h("th", {}, "Canal"), h("th", {}, "Concepto"), h("th", {}, "Estado"), h("th", {}, "Tiempo / preparación"), h("th", { style: "text-align:right" }, "Total"))),
@@ -1584,6 +1614,8 @@ function tillTab(ctx) {
     h("h2", {}, "Pedidos"),
     h("label", { class: "neg-toggle", style: "display:flex;gap:8px;align-items:center;margin:0 0 8px" }, negToggle,
       h("span", {}, "Acordar tiempo de preparación antes de cobrar (pedidos en línea)")),
+    // Hackatón §9 «De vecinito»: disponibilidad, radio, horario y capacidad. Sin cargo obligatorio.
+    vecinitoCard(),
     ordersView);
 }
 
