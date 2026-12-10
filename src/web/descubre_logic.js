@@ -449,3 +449,70 @@ export function buildProposal(answers, override = null) {
   ];
   return { draft, summary, style, category: resolved?.category || null, subcategory: resolved?.subcategory || null };
 }
+
+// ---------- Alta idempotente (B1) ----------
+//
+// Un alta puede cortarse a la mitad (timeout, red del celular). El reintento NO debe crear una
+// segunda cuenta ni una segunda tienda: el intento se guarda paso por paso y cada POST lleva un
+// Idempotency-Key derivado del intento, así el servidor devuelve lo mismo aunque la respuesta
+// anterior se haya perdido en el camino. /v1/users no es idempotente: por eso la usuaria se
+// guarda en el intento en cuanto existe y nunca se vuelve a crear.
+
+/** Hash corto y estable (djb2) para que la llave cambie si cambia el contenido enviado. */
+export function shortHash(value) {
+  const s = typeof value === "string" ? value : JSON.stringify(value);
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+/** Intento nuevo. `id` debe ser aleatorio y válido como Idempotency-Key ([A-Za-z0-9_.:-]). */
+export function newCreateAttempt(id) {
+  return { v: 1, id: String(id), user: null, account: null, slug: null, siteId: null, productsKey: null, patched: false };
+}
+
+/**
+ * Corre (o retoma) un alta. Cada paso ya hecho se salta; cada POST lleva su llave.
+ * deps: {
+ *   api(method, path, body, token, idempotencyKey) -> json   (lanza si !ok)
+ *   save(attempt)                       persiste el intento tras cada paso
+ *   existingAccount                     cuenta previa del navegador o null
+ *   signup                              si se pueden crear cuentas (dev_signup)
+ *   createUser() -> { handle, name, token }
+ *   provider: { display_name, kind, capabilities }
+ *   makeSlug() -> string
+ *   spec                                cuerpo de /v1/sites sin provider_id ni slug
+ *   products                            lista para /v1/sites/:id/products
+ *   patch(siteId, token)                ajustes opcionales del documento (errores se ignoran)
+ * }
+ */
+export async function runCreateAttempt(attempt, deps) {
+  const save = () => deps.save(attempt);
+  if (!attempt.account && deps.existingAccount) { attempt.account = deps.existingAccount; save(); }
+  if (!attempt.account) {
+    if (!deps.signup) return { siteId: null, slug: null, account: null };
+    if (!attempt.user) { attempt.user = await deps.createUser(); save(); }
+    const prov = await deps.api("POST", "/v1/providers", deps.provider, attempt.user.token, `${attempt.id}.provider`);
+    attempt.account = { ...attempt.user, providerId: prov.id };
+    save();
+  }
+  const account = attempt.account;
+  if (!attempt.slug) { attempt.slug = deps.makeSlug(); save(); }
+  if (!attempt.siteId) {
+    const created = await deps.api("POST", "/v1/sites", { provider_id: account.providerId, slug: attempt.slug, ...deps.spec }, account.token, `${attempt.id}.site`);
+    attempt.siteId = created.id;
+    attempt.slug = created.slug || attempt.slug;
+    save();
+  }
+  const products = deps.products || [];
+  const productsKey = `${attempt.id}.products.${shortHash(products)}`;
+  if (products.length && attempt.productsKey !== productsKey) {
+    await deps.api("POST", `/v1/sites/${attempt.siteId}/products`, { products }, account.token, productsKey);
+    attempt.productsKey = productsKey;
+    save();
+  }
+  if (!attempt.patched && deps.patch) {
+    try { await deps.patch(attempt.siteId, account.token); attempt.patched = true; save(); } catch {}
+  }
+  return { siteId: attempt.siteId, slug: attempt.slug, account };
+}

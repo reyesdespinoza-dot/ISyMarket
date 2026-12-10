@@ -104,3 +104,26 @@ export declare function wizardSuggestions(text: string): Array<{
   label: string;
 }>;
 export declare function buildProposal(answers: WizardAnswers, override?: CategoryOverride | null): Proposal;
+
+export interface CreateAccount { handle: string; name: string; token: string; providerId: string }
+export interface CreateAttempt {
+  v: 1; id: string;
+  user: { handle: string; name: string; token: string } | null;
+  account: CreateAccount | null;
+  slug: string | null; siteId: string | null; productsKey: string | null; patched: boolean;
+}
+export interface CreateDeps {
+  api(method: string, path: string, body: unknown, token: string, idempotencyKey?: string): Promise<any>;
+  save(attempt: CreateAttempt): void;
+  existingAccount: CreateAccount | null;
+  signup: boolean;
+  createUser(): Promise<{ handle: string; name: string; token: string }>;
+  provider: { display_name: string; kind: string; capabilities: string[] };
+  makeSlug(): string;
+  spec: Record<string, unknown>;
+  products: unknown[];
+  patch?(siteId: string, token: string): Promise<void>;
+}
+export function shortHash(value: unknown): string;
+export function newCreateAttempt(id: string): CreateAttempt;
+export function runCreateAttempt(attempt: CreateAttempt, deps: CreateDeps): Promise<{ siteId: string | null; slug: string | null; account: CreateAccount | null }>;
