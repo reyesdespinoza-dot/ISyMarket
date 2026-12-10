@@ -46,13 +46,13 @@ try {
     localStorage.setItem("ism.current", "cafeteria_luna");
   }, [buyer.token, buyer.user.id]);
   await page.reload();
-  await page.getByText("MODO FIXTURE").first().waitFor();
+  await page.getByText("MODO PRUEBA").first().waitFor();
   await page.click('nav button[data-view="contracts"]');
   await page.click(".card.click");
   await page.getByRole("button", { name: "Pagar con QR CoDi" }).click();
   await page.locator("img.qr").waitFor();
   await page.screenshot({ path: join(out, "1_qr.png"), fullPage: true });
-  await page.getByRole("button", { name: "Simular pago del banco (fixture)" }).click();
+  await page.getByRole("button", { name: "Simular pago del banco (modo prueba)" }).click();
   await page.getByText("Pago confirmado por pey (").waitFor();
   await page.screenshot({ path: join(out, "2_confirmed.png"), fullPage: true });
   const pays = await api("GET", `/v1/contracts/${c.id}/payments`, buyer.token);
