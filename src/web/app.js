@@ -5,7 +5,7 @@
 // Hackatón §6 «Cobrar con CoDi»: encoder de QR (paulmillr/qr, ver licencia en qr.js).
 // Los QR presenciales codifican URLs REALES de la tienda publicada; el QR CoDi con importe
 // lo genera Pey por operación cuando el cliente paga. Ningún QR marca pagos por escaneo.
-import { encodeQR } from "/qr.js";
+import { encodeQR } from "./qr.js";
 
 const $ = (s) => document.querySelector(s);
 const view = $("#view");
@@ -115,7 +115,7 @@ const previewToast = (v) => toast(v.reused ? `Sin cambios desde la versión ${v.
 
 // ---------- Hackatón §4+§8: notificaciones persistentes y sonidos oficiales ----------
 // Sonidos oficiales (assets del repo; los originales viven en FRONTED/…/AUDIOS del propietario).
-const SOUNDS = { request: "/ISyMarket_01_Vitrina.mp3", sale: "/ISyMarket_02_Alcancia.mp3", notConcluded: "/ISyMarket_05_Retro_original.mp3" };
+const SOUNDS = { request: new URL("./ISyMarket_01_Vitrina.mp3", import.meta.url).href, sale: new URL("./ISyMarket_02_Alcancia.mp3", import.meta.url).href, notConcluded: new URL("./ISyMarket_05_Retro_original.mp3", import.meta.url).href };
 // Intervalo de repetición configurable (s) — clamped 5..300; por omisión 20 s.
 const REMIND_MS = (() => { const s = Number(localStorage.getItem("ism_remind_s")); return Number.isFinite(s) && s >= 5 && s <= 300 ? s * 1000 : 20000; })();
 const notify = { siteId: null, timer: 0, lastRing: 0, playing: false, unlocked: false, seen: loadSeen(), bell: null, baseTitle: document.title };

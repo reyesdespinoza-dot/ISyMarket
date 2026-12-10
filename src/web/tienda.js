@@ -308,6 +308,11 @@ async function store(slug) {
 
 let pollTimer = null, pollDelay = 3000, pollStopped = false, pollTick = 0, currentOrderId = "", currentStatus = "", currentHasOpenPayment = false;
 let payBlocker = null;
+let displayedNegotiation = "";
+function negotiationState(order) {
+  const proposal = order.negotiation;
+  return JSON.stringify([order.negotiation_required, proposal?.status, proposal?.prep_minutes, proposal?.expires_at]);
+}
 function stopPolling() { pollStopped = true; if (pollTimer) clearTimeout(pollTimer); pollTimer = null; }
 function expiryText(expiresAt) {
   const time = Date.parse(expiresAt || "");
@@ -332,7 +337,7 @@ function schedulePoll() {
       pollDelay = 3000;
       const p = next.payment;
       currentHasOpenPayment = Boolean(next.status === "OPEN" && p && ["REQUESTED", "AWAITING_BANK", "UNKNOWN", "CREATING"].includes(p.status));
-      if (next.status !== currentStatus) { currentStatus = next.status; await orderPage(currentOrderId); }
+      if (next.status !== currentStatus || negotiationState(next) !== displayedNegotiation) await orderPage(currentOrderId, next);
       else { updateOrderLive(next); schedulePoll(); }
     } catch { pollDelay = Math.min(10000, pollDelay + 2000); schedulePoll(); }
   }, pollDelay);
@@ -525,7 +530,7 @@ function payBlockerCopy(blocker) {
   return { title: "No se pudo iniciar el pago.", detail: "Vuelve a intentarlo en un momento o paga en el mostrador." };
 }
 
-async function orderPage(id) {
+async function orderPage(id, latest) {
   stopPolling(); currentOrderId = id; pollStopped = false; pollTick = 0;
   if (!tokenFor(id)) {
     main.replaceChildren(stateView({
@@ -537,7 +542,8 @@ async function orderPage(id) {
     finish();
     return;
   }
-  const o = await api("GET", `/v1/orders/${encodeURIComponent(id)}`, null, id);
+  const o = latest ?? await api("GET", `/v1/orders/${encodeURIComponent(id)}`, null, id);
+  displayedNegotiation = negotiationState(o);
   currentStatus = o.status;
   currentHasOpenPayment = Boolean(o.status === "OPEN" && o.payment && ["REQUESTED", "AWAITING_BANK", "UNKNOWN", "CREATING"].includes(o.payment.status));
 
@@ -636,7 +642,15 @@ async function orderPage(id) {
     // Hackatón §6: acuerdo de tiempo ANTES del pago. PROPOSED -> el cliente responde aquí;
     // requerida sin propuesta -> espera a que el negocio mande su tiempo. Aceptar NO es pagar.
     const neg = o.negotiation;
-    const answer = (accept) => safe(async (e) => { setBusy(e.currentTarget, true); try { await api("POST", `/v1/orders/${encodeURIComponent(id)}/answer`, { accept }, id); await orderPage(id); } finally { setBusy(e.currentTarget, false); } });
+    const answer = (accept) => safe(async (e) => {
+      const button = e.currentTarget;
+      setBusy(button, true);
+      try {
+        const updated = await api("POST", `/v1/orders/${encodeURIComponent(id)}/answer`, { accept }, id);
+        payBlocker = null;
+        await orderPage(id, updated);
+      } finally { setBusy(button, false); }
+    });
     if (neg && neg.status === "PROPOSED") {
       parts.push(h("div", { class: "notice notice-info" }, icon("clock"), h("div", {}, h("b", {}, `El negocio dice: «listo en ${neg.prep_minutes} minutos».`), " ¿Te esperas? Aceptar no cobra nada: el pago lo autorizas tú después, si quieres.")));
       parts.push(h("div", { class: "pay-choices" },
@@ -647,11 +661,9 @@ async function orderPage(id) {
     } else if (o.negotiation_required && (!neg || neg.status !== "ACCEPTED") && !open) {
       parts.push(h("div", { class: "notice notice-info" }, icon("clock"), h("div", {}, h("b", {}, "Pide. Acuerda. Paga. Recoge."), " El negocio te va a proponer el tiempo de preparación de tu pedido. Cuando lo mande, aparece aquí para que aceptes o rechaces. Nadie cobra nada antes de que tú aceptes.")));
     }
-    if (!open) {
-      // Con propuesta viva esperando respuesta no se ofrecen formas de pago: aceptar es el único paso.
-      if (neg && neg.status === "PROPOSED") {
-        // sólo la carta de aceptar/rechazar ya pintada arriba
-      } else if (payBlocker) {
+    const waitingForAgreement = neg?.status === "PROPOSED" || (o.negotiation_required && neg?.status !== "ACCEPTED");
+    if (!open && !waitingForAgreement) {
+      if (payBlocker) {
         const copy = payBlockerCopy(payBlocker);
         parts.push(h("div", { class: "notice notice-warn" }, icon("alert"), h("div", {}, h("b", {}, copy.title), " ", copy.detail)));
         parts.push(h("div", { class: "pay-choices" }, h("button", { type: "button", class: "choice choice-retry", onclick: () => { payBlocker = null; orderPage(id).catch((err) => toast(err?.message || "No se pudo recargar el pedido.", true)); } }, h("span", { class: "choice-text" }, h("span", { class: "choice-title" }, "Intentar de nuevo"), h("span", { class: "choice-desc" }, "Volver a cargar las formas de pago")))));
@@ -679,7 +691,7 @@ async function orderPage(id) {
         const link = withPayment(h("button", { type: "button", class: "choice" }, icon("card"), h("span", { class: "choice-text" }, h("span", { class: "choice-title" }, "Pagar con tarjeta"), h("span", { class: "choice-desc" }, "Se abre el sitio seguro de pey"))), async () => { await api("POST", `/v1/orders/${encodeURIComponent(id)}/pay`, { method: "LINK" }, id); });
         parts.push(h("div", { class: "pay-choices" }, qr, link));
       }
-    } else {
+    } else if (open) {
       const expiry = expiryText(p.expires_at);
       const dead = !expiry || expiry.time <= Date.now();
       if (p.method === "QR" && validQrImage(p.qr_image) && !dead) {
