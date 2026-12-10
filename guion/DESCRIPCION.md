@@ -3,7 +3,7 @@
 ## Descripción
 
 Muchos negocios en México venden por WhatsApp o en el mostrador sin catálogo, inventario ni una
-forma sencilla de cobrar a distancia. ISyMarket es una herramienta
+forma sencilla de cobrar a distancia. ISyMarket sirve
 para que el pequeño comerciante, sin conocimientos técnicos, arme su tienda en línea y cobre con
 CoDi a través del API de Pey, con el dinero liquidado de banco a banco directo a su cuenta.
 
@@ -23,7 +23,7 @@ contabilidad. Para que cada comerciante cobre en su propia cuenta, la registramo
 identidad verificada. El equipo legal de Pey nos confirmó que, si el dinero cae directo a la
 cuenta del comercio, no se requiere autorización adicional.
 
-**Probado con dinero real.** El 7 de diciembre de 2026 completamos un cobro CoDi real de $0.01:
+**Probado con dinero real.** El 7 de diciembre completamos un cobro CoDi real de $0.01:
 QR generado con el API de Pey, pago aprobado en la app de BBVA, webhook firmado verificado y
 transacción confirmada, con la cuenta de la Integradora. Cobrar en vivo a la cuenta de un
 comerciante distinto es el siguiente paso; el código ya está listo para hacerlo.
@@ -38,8 +38,8 @@ decisiones importantes (publicar, cobrar, aprobar un cambio) las toma siempre un
 asistente solo propone. Así generamos más motivos y más volumen de cobros CoDi para Pey, sin
 sustituirlo ni revenderlo.
 
-**Tecnología.** TypeScript sobre Bun y SQLite, interfaz en español de México (WCAG 2.2 AA) y una suite
-de pruebas automatizadas que corre en cada cambio.
+**Tecnología.** TypeScript sobre Bun y SQLite, interfaz en español de México (WCAG 2.2 AA) y pruebas
+automatizadas en cada cambio.
 
 ISyMarket es un proyecto independiente desarrollado para el Hackatón México 2026; no tiene
 afiliación oficial con Pey ni con Banco de México.
