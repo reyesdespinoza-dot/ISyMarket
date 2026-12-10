@@ -196,7 +196,7 @@ async function store(slug) {
   // ◉ «¡Sí, para el chesco! 😊» (sin importe al elegirlo) + «¿Cuánto?» con placeholder
   // translúcido y MXN a la derecha · ○ «Sin gratificación 😢». Numérico ≥ 0, hasta 2
   // decimales, sin mínimos, sin sugerencias, sin precarga; vacío = 0; total en vivo.
-  const tipField = h("input", { class: "tip-amount", type: "text", inputmode: "decimal", placeholder: "¿Cuánto?", "aria-label": "Cantidad para el chesco en pesos", maxlength: "9", disabled: true });
+  const tipField = h("input", { id: "tip-amount", class: "tip-amount", type: "text", inputmode: "decimal", placeholder: "¿Cuánto?", "aria-label": "Cantidad para el chesco en pesos", maxlength: "9", disabled: true });
   const tipYes = h("input", { type: "radio", name: "chesco", id: "chesco-yes" });
   const tipNo = h("input", { type: "radio", name: "chesco", id: "chesco-no", checked: true });
   const tipHowWrap = h("div", { class: "tip-how", hidden: true }, h("label", { for: "tip-amount" }, "¿Cuánto?"), h("div", { class: "tip-affix" }, tipField, h("span", { class: "tip-mxn", "aria-hidden": "true" }, "MXN")));
@@ -215,7 +215,6 @@ async function store(slug) {
   const tipOk = () => { const c = tipCentsNow(); return Number.isInteger(c) && c >= 0; };
   tipYes.addEventListener("change", () => { if (tipYes.checked) { tipHowWrap.hidden = false; tipField.disabled = false; tipField.focus(); } refresh(); });
   tipNo.addEventListener("change", () => { if (tipNo.checked) { tipHowWrap.hidden = true; tipField.disabled = true; refresh(); } });
-  tipField.addEventListener("input", refresh);
 
   const deliveryLabel = (shipCents) => {
     if (!shipping?.delivery_enabled || deliveryMode !== "DELIVERY") return "Recoger en tienda";
@@ -241,6 +240,7 @@ async function store(slug) {
       : "Elige un producto del catálogo para pagar.";
     go.disabled = subtotal === 0 || !tipOk();
   };
+  tipField.addEventListener("input", refresh);
   pickupBtn.addEventListener("click", () => { deliveryMode = "PICKUP"; refresh(); });
   deliveryBtn.addEventListener("click", () => { if (!deliveryBtn.disabled) { deliveryMode = "DELIVERY"; refresh(); } });
 
