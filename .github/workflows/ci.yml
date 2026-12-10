@@ -35,6 +35,8 @@ jobs:
         run: timeout 180 bun run scripts/ui_onboarding_check.ts "$RUNNER_TEMP/ui_onboarding"
       - name: UI gate · XSS
         run: timeout 180 bun run scripts/ui_xss_check.ts "$RUNNER_TEMP/xss"
+      - name: UI gate · mobile overflow (320/360/390)
+        run: timeout 180 bun run scripts/ui_mobile_overflow.ts "$RUNNER_TEMP/ui_mobile_overflow"
       - name: UI gate · inventory approval
         run: timeout 180 bun run scripts/ui_inventory_approval_e2e.ts
       - name: Keep screenshots

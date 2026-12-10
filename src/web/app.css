@@ -1068,6 +1068,9 @@ html.im-scroll-reveal .im-reveal.is-in {
 
 @media (max-width: 980px) {
   .im-hero { grid-template-columns: 1fr; }
+  /* One column: the copy spans the page, so a scrim bleeding 56px to the right widened the
+     document and the whole page scrolled sideways on phones. Keep it inside the column. */
+  .im-hero-copy::before { inset: -32px 0; }
   .im-pillar-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .im-mod-list { grid-template-columns: 1fr; }
   .im-dark-band { grid-template-columns: 1fr; }
