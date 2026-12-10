@@ -55,3 +55,46 @@ describe("categorías ISyMarket", () => {
     }
   });
 });
+
+describe("candado de giros prohibidos (B2: intención, no pedazos de palabra)", () => {
+  test("ningún ejemplo ni subcategoría de ningún estante queda bloqueado", () => {
+    const blocked: string[] = [];
+    for (const c of CATEGORIES) {
+      for (const text of [c.label, ...(c.examples ?? []), ...c.subcategories.map((s) => s.label)]) {
+        const hit = prohibitedMatch(text);
+        if (hit) blocked.push(`${text} -> ${hit.id}`);
+      }
+    }
+    expect(blocked).toEqual([]);
+  });
+
+  test("negocios cotidianos legítimos pasan", () => {
+    for (const text of [
+      "hago limpieza de casas",
+      "renta de mesas para fiestas",
+      "renta de mesas y sillas",
+      "artículos de oficina",
+      "farmacia de barrio",
+      "alarmas para casa",
+      "recetas de cocina",
+      "refacciones para motos",
+      "pañales para adultos mayores",
+      "pistola de silicón",
+      "armado de muebles",
+    ]) expect([text, prohibitedMatch(text)]).toEqual([text, null]);
+  });
+
+  test("los prohibidos reales siguen bloqueados", () => {
+    const cases: [string, string][] = [
+      ["vendo una casa", "inmuebles"],
+      ["rento departamentos", "inmuebles"],
+      ["Inmobiliaria Casa Feliz", "inmuebles"],
+      ["préstamos rápidos", "financiero"],
+      ["Vendo mi carro 2020", "autos"],
+      ["venta de armas", "armas"],
+      ["vendo cachorros", "animales"],
+      ["antibióticos sin receta", "medicamentos"],
+    ];
+    for (const [text, id] of cases) expect([text, prohibitedMatch(text)?.id]).toEqual([text, id]);
+  });
+});

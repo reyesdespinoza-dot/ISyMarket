@@ -205,15 +205,54 @@ export const CATEGORIES = [
   },
 ];
 
+// El candado reconoce INTENCIÓN («vendo una casa», «rento departamentos»), no pedazos de
+// palabra: por substring, «arma» bloqueaba «farmacia» y «alarma», «casa» bloqueaba
+// «limpieza de casas» y «receta» bloqueaba «recetas de cocina». Cada patrón se evalúa sobre el
+// texto normalizado (minúsculas, sin acentos ni signos) con límites de palabra.
+// `terms` queda como etiqueta legible para la UI; quien decide es `patterns`.
+const SALE = "(?:vendo|vendemos|venta de|se vende|se venden|compra ?venta de|compro|traspaso|traspaso de)";
+const RENT = "(?:rento|rentamos|renta de|se renta|se rentan|alquilo|alquilamos|alquiler de|se alquila|se alquilan)";
+const ART = "(?:(?:un|una|unos|unas|mi|mis|el|la|los|las|tu)\\s+)?";
+const VEHICLE = "(?:autos?|carros?|coches?|motos?|motocicletas?|lanchas?|vehiculos?|camionetas?)";
+const PROPERTY = "(?:casas?|departamentos?|deptos?|terrenos?|inmuebles?|locales?(?: comerciales?)?|oficinas?|cuartos?|bodegas?|recamaras?)";
 export const PROHIBITED_CATEGORIES = [
-  { id: "autos", label: "Autos, motos, lanchas completas", terms: ["auto", "carro", "moto", "motocicleta", "lancha", "vehículo", "vehiculo", "camioneta"] },
-  { id: "inmuebles", label: "Inmuebles y alquileres", terms: ["casa", "departamento", "terreno", "inmueble", "renta", "alquiler", "local comercial", "oficina"] },
-  { id: "financiero", label: "Servicios financieros e inversiones", terms: ["préstamo", "prestamo", "inversión", "inversion", "cripto", "bitcoin", "financiero"] },
-  { id: "armas", label: "Armas y pirotecnia", terms: ["arma", "pistola", "rifle", "munición", "municion", "pirotecnia", "cohete"] },
-  { id: "medicamentos", label: "Medicamentos con receta y controlados", terms: ["medicamento", "receta", "controlado", "antibiótico", "antibiotico"] },
-  { id: "adultos", label: "Contenido para adultos", terms: ["adultos", "pornografía", "pornografia", "sexual"] },
-  { id: "animales", label: "Animales vivos", terms: ["animal vivo", "cachorro", "venta de perro", "venta de gato"] },
+  {
+    id: "autos", label: "Autos, motos, lanchas completas",
+    terms: ["venta de autos", "motos", "lanchas", "camionetas"],
+    patterns: [`\\b${SALE}\\s+${ART}${VEHICLE}\\b`, `\\b${VEHICLE}\\s+(?:seminuevos?|usados?|en venta)\\b`, "\\b(?:agencia de autos|lote de autos)\\b"],
+  },
+  {
+    id: "inmuebles", label: "Inmuebles y alquileres",
+    terms: ["venta o renta de casas", "departamentos", "terrenos", "locales"],
+    patterns: [`\\b(?:${SALE}|${RENT})\\s+${ART}${PROPERTY}\\b`, `\\b${PROPERTY}\\s+en (?:venta|renta)\\b`, "\\b(?:inmobiliaria|bienes raices)\\b"],
+  },
+  {
+    id: "financiero", label: "Servicios financieros e inversiones",
+    terms: ["préstamos", "inversiones", "cripto"],
+    patterns: ["\\b(?:prestamos?|prestamista|inversion(?:es)?|cripto\\w*|bitcoin|financiamiento|casa de empeno|empeno)\\b"],
+  },
+  {
+    id: "armas", label: "Armas y pirotecnia",
+    terms: ["armas", "municiones", "pirotecnia"],
+    patterns: ["\\bpistolas?\\b(?! (?:de |para )?(?:silicon|silicona|calor|aire caliente|pintar|pintura|clavos|grapas|engrapar|soldar))", "\\b(?:armas?|rifles?|escopetas?|municion(?:es)?|pirotecnia|cohetes?|cuetes?)\\b"],
+  },
+  {
+    id: "medicamentos", label: "Medicamentos con receta y controlados",
+    terms: ["medicamentos", "antibióticos", "controlados"],
+    patterns: ["\\b(?:medicamentos?|medicinas?|antibioticos?|controlados?|con receta(?: medica)?)\\b"],
+  },
+  {
+    id: "adultos", label: "Contenido para adultos",
+    terms: ["contenido para adultos"],
+    patterns: ["\\b(?:contenido|entretenimiento|videos?|peliculas?|juguetes?|tienda|articulos?|productos?) (?:para |de )?adultos\\b(?! mayores)", "\\b(?:pornografia|porno|xxx|sex ?shop|servicios? sexual(?:es)?|contenido sexual)\\b"],
+  },
+  {
+    id: "animales", label: "Animales vivos",
+    terms: ["venta de animales vivos"],
+    patterns: ["\\banimal(?:es)? vivos?\\b", `\\b${SALE}\\s+${ART}(?:perros?|perritos?|gatos?|gatitos?|cachorros?|mascotas?|aves?|pajaros?)\\b`, "\\b(?:cachorros?|perritos?|gatitos?) en venta\\b"],
+  },
 ];
+const PROHIBITED_RES = PROHIBITED_CATEGORIES.map((p) => ({ p, res: p.patterns.map((src) => new RegExp(src)) }));
 
 const norm = (value) =>
   String(value || "")
@@ -293,12 +332,10 @@ export function findCategoryByText(text) {
   return best ? { category: best.category, subcategory: best.subcategory } : null;
 }
 
-/** Server-side guard candidate: names/labels that must not be published. */
+/** Candado compartido navegador/servidor: devuelve la categoría prohibida que el texto expresa, o null. */
 export function prohibitedMatch(text) {
   const q = norm(text);
   if (!q) return null;
-  for (const prohibited of PROHIBITED_CATEGORIES) {
-    if (prohibited.terms.some((term) => q.includes(norm(term)))) return prohibited;
-  }
+  for (const { p, res } of PROHIBITED_RES) if (res.some((re) => re.test(q))) return p;
   return null;
 }
