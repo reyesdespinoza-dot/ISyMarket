@@ -532,7 +532,7 @@ export function migrateSpecToDocument(spec: SiteSpec): DocumentIR {
       type: "footer",
       props: {
         line: `${spec.name} — tienda creada con ISyMarket`,
-        note: "Los pagos van directo a la cuenta del negocio. ISyMarket no retiene fondos.",
+        note: "Pagos con CoDi, confirmados por Pey. ISyMarket no retiene fondos.",
       },
       layout: { width: "full" },
     },
@@ -1137,7 +1137,7 @@ function renderNodeHtml(
       return `<section id="contacto" class="ism-contact" ${attrs}><h2 data-edit-field="heading">${esc(p.heading || "Contacto")}</h2>${addr ? `<p>${esc(addr)}</p>` : ""}${shipNote}<div class="ism-actions">${links.join("")}</div></section>`;
     }
     case "footer":
-      return `<footer class="ism-footer" ${attrs}><p data-edit-field="line"><strong>${esc(p.line || `${spec.name} — ISyMarket`)}</strong></p><p class="ism-muted" data-edit-field="note">${esc(p.note || "Los pagos van directo a la cuenta del negocio. ISyMarket no guarda tu dinero.")}</p></footer>`;
+      return `<footer class="ism-footer" ${attrs}><p data-edit-field="line"><strong>${esc(p.line || `${spec.name} — ISyMarket`)}</strong></p><p class="ism-muted" data-edit-field="note">${esc(p.note || "Pagos con CoDi, confirmados por Pey. ISyMarket no guarda tu dinero.")}</p></footer>`;
     case "custom_block":
       return `<section class="ism-custom" ${attrs}>${sanitizeCustomHtml(p.html ?? "")}${kidsHtml}</section>`;
     case "component": {

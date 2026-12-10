@@ -489,7 +489,7 @@ async function renderReceiptPng(order, receiptData) {
   ctx.fillStyle = "#64748b";
   ctx.font = "400 11px Inter, system-ui, sans-serif";
   ctx.fillText(hash ? `Verificación SHA-256: ${hash}…` : "Emitido con ISyMarket · CoDi / Pey", pad, y + 8);
-  ctx.fillText("0% custodia · El dinero llega directo a la cuenta del comercio", pad, y + 26);
+  ctx.fillText("0% custodia · ISyMarket no retiene el dinero", pad, y + 26);
 
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("No se pudo generar el comprobante"))), "image/png");

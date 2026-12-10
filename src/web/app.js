@@ -228,7 +228,7 @@ function buildHeroOrbitalTelemetry() {
 
   return h("aside", { class: "console-card", "aria-label": "Flujo de cobro CoDi vía Pey sin custodia" },
     h("div", { class: "console-head" },
-      h("span", { class: "console-live" }, h("span", { class: "pulse-dot" }), "COBRO DIRECTO · PEY / CODI"),
+      h("span", { class: "console-live" }, h("span", { class: "pulse-dot" }), "COBRO CON PEY / CODI"),
     ),
     h("div", { class: "console-metric-row" },
       h("div", {},
@@ -237,7 +237,7 @@ function buildHeroOrbitalTelemetry() {
       ),
       h("div", { class: "console-pill-stack" },
         h("span", { class: "console-pill" }, "QR CoDi + Push"),
-        h("span", { class: "console-pill subtle" }, "Pago verificado por el banco"),
+        h("span", { class: "console-pill subtle" }, "Pago confirmado por Pey"),
       ),
     ),
     h("div", { class: "console-viz" }, svg),
@@ -524,8 +524,8 @@ async function market() {
           h("p", {}, "Nombre, estilo con fotos, productos y publicación. Sin tecnicismos, con vista previa en vivo para celular y QR listo para imprimir."),
         ),
         h("article", { class: "im-pillar" },
-          h("h3", {}, "Cobro CoDi directo vía Pey"),
-          h("p", {}, "Genera mensajes de cobro QR o push y concilia el pago cuando el banco confirma. Cero custodia de fondos en ISyMarket."),
+          h("h3", {}, "Cobro CoDi vía Pey"),
+          h("p", {}, "Genera mensajes de cobro QR o push y concilia el pago cuando Pey lo confirma. Cero custodia de fondos en ISyMarket."),
         ),
         h("article", { class: "im-pillar" },
           h("h3", {}, "CoDIA + Studio agéntico"),
@@ -578,7 +578,7 @@ async function market() {
         ),
       ),
       h("div", { class: "im-cap-cloud", "aria-label": "Capacidades incluidas" },
-        ...["QR CoDi + Push", "Importa tu catálogo (CSV)", "Caja de mostrador", "Pago verificado por el banco", "CoDIA en español", "Historial que no se reescribe", "Contenido aislado", "Aprobación humana"].map((label) =>
+        ...["QR CoDi + Push", "Importa tu catálogo (CSV)", "Caja de mostrador", "Pago confirmado por Pey", "CoDIA en español", "Historial que no se reescribe", "Contenido aislado", "Aprobación humana"].map((label) =>
           h("span", { class: "im-cap-pill" }, label)),
       ),
     ),
@@ -587,7 +587,7 @@ async function market() {
     h("section", { class: "im-dark-band im-reveal" },
       h("div", { class: "im-dark-copy" },
         h("h2", {}, "ISyMarket amplifica a Pey. Nunca lo sustituye ni retiene tu dinero."),
-        h("p", {}, "Toda tienda publicada sale de un documento que revisas antes de publicar; los derechos de tus fotos se verifican; los precios se calculan en el servidor, no en el navegador; y el cobro CoDi llega directo a la cuenta del comercio."),
+        h("p", {}, "Toda tienda publicada sale de un documento que revisas antes de publicar; los derechos de tus fotos se verifican; los precios se calculan en el servidor, no en el navegador; y un cobro sólo cuenta como pagado cuando Pey lo confirma."),
         h("div", { class: "im-dark-actions" },
           h("a", { class: "btn im-btn-signal", href: "/facil" }, "Probar Modo Fácil ahora", icon("arrow", "sm")),
           h("button", { class: "btn im-btn-dark-ghost", onclick: () => route("publish") }, "Publicar un encargo"),
@@ -597,7 +597,7 @@ async function market() {
         ),
       ),
       h("div", { class: "im-dark-stats" },
-        h("div", { class: "dark-stat" }, buildOdometer("0%"), h("span", {}, "Custodia de fondos: cobro directo por CoDi vía Pey")),
+        h("div", { class: "dark-stat" }, buildOdometer("0%"), h("span", {}, "Custodia de fondos: ISyMarket no retiene el dinero")),
         h("div", { class: "dark-stat" }, buildOdometer("4 pasos"), h("span", {}, "De cero a tienda publicada con QR en Modo Fácil")),
         h("div", { class: "dark-stat" }, buildOdometer("100%"), h("span", {}, "Aprobación humana explícita antes de publicar o cobrar")),
         h("div", { class: "dark-stat" }, h("strong", {}, "Verificable"), h("span", {}, "Cada versión, recibo y movimiento queda en un historial que no se puede reescribir")),
@@ -865,7 +865,7 @@ function buildNumbers(summary) {
       dashFigure(lead),
       h("p", { class: "dash-caption" }, live
         ? "Pago confirmado por Pey. ISyMarket no retiene ese dinero."
-        : "Cobros sintéticos del fixture de pey: no es dinero real. Lo que confirma el banco se cuenta aparte, aquí abajo.")),
+        : "Cobros sintéticos del fixture de pey: no es dinero real. Lo que confirma Pey se cuenta aparte, aquí abajo.")),
     side.length
       ? h("div", { class: "dash-figures" }, side.map(([cents, label]) => h("div", {}, h("b", { class: "money" }, fmtMoney(cents)), h("span", {}, label))))
       : h("p", { class: "dash-idle" }, "Todavía no hay ventas en este periodo. Cuando entre el primer pedido, sus cifras aparecen aquí."),
@@ -1712,7 +1712,7 @@ function tillTab(ctx) {
         h("tbody", {}, orders.map((o) => h("tr", {}, h("td", {}, when(o.created_at)), h("td", {}, o.channel === "POS" ? "Mostrador" : "En línea"), h("td", {}, o.concept), h("td", {}, h("span", { class: "chip " + (TONE[o.status] || "") }, ORDER[o.status] || o.status)), h("td", {}, orderCell(o)), h("td", { class: "num" }, money(o.total_cents)))))))
     : h("div", { class: "empty" }, h("b", {}, "Sin pedidos todavía"), h("span", {}, "Aquí aparecen los cobros de mostrador y los pedidos de tu página."));
   return h("section", {},
-    h("div", { class: "section-head" }, h("div", {}, h("h2", {}, "Caja"), h("p", {}, "Cobra en el mostrador con CoDi. El dinero va directo a la cuenta del negocio; un cobro sólo cuenta como pagado cuando pey lo confirma."))),
+    h("div", { class: "section-head" }, h("div", {}, h("h2", {}, "Caja"), h("p", {}, "Cobra en el mostrador con CoDi. ISyMarket no retiene el dinero; un cobro sólo cuenta como pagado cuando pey lo confirma."))),
     off ? h("p", { class: "notice" }, icon("lock"), "Los cobros están apagados en este servidor: puedes preparar el ticket, pero no cobrar.") : !CONFIG.payments_real ? h("p", { class: "fixture" }, "Modo prueba: los cobros son simulados y no se mueve dinero.") : null,
     h("div", { class: "till" },
       h("div", { style: "display:grid;gap:16px;align-content:start" },
@@ -1858,7 +1858,7 @@ async function clientelaTab(ctx) {
   renderList("all");
   return h("section", {},
     h("div", { class: "section-head" }, h("div", {}, h("h2", {}, "Mi clientela"),
-      h("p", {}, "La libreta del fiado: lo que te deben, anotado a cada clienta. Fiado no es cobrado — el saldo baja cuando el banco confirma."))),
+      h("p", {}, "La libreta del fiado: lo que te deben, anotado a cada clienta. Fiado no es cobrado — el saldo baja cuando Pey confirma el pago."))),
     h("details", { class: "cl-add" }, h("summary", {}, icon("plus"), "Nueva clienta"), h("div", { class: "cl-add-body" }, addForm)),
     host);
 }

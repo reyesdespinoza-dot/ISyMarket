@@ -102,7 +102,7 @@ export function runCliCommand(argv: string[]): CliResult {
         theme: "clean-commerce",
         accent: "#14532d",
         contact: { whatsapp: "", phone: "", email: "", address: "Ciudad de México" },
-        faq: [{ q: "¿Cómo funciona el pago?", a: "El pago va directo a la cuenta del comercio mediante pey / CoDi." }],
+        faq: [{ q: "¿Cómo funciona el pago?", a: "Pagas con CoDi y Pey confirma el pago; ISyMarket no guarda tu dinero." }],
       });
 
       const products: ProductRow[] = [
