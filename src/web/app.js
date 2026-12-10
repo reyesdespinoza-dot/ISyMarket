@@ -1504,11 +1504,18 @@ function tillTab(ctx) {
     try {
       const fiado = clientSel.value ? { customer_id: clientSel.value, ...(dueDate.value ? { due_at: dueDate.value } : {}) } : {};
       const body = ticket.size ? { items: [...ticket].map(([sku, qty]) => ({ sku, qty })), concept: concept.value, ...fiado } : { amount_cents: Math.round(Number(amount.value) * 100), concept: concept.value, ...fiado };
-      clearTicket();
       if (!ticket.size && !(body.amount_cents >= 100)) { toast("Agrega productos o escribe un monto de al menos $1", "error"); return; }
       const o = await api("POST", `/v1/sites/${id}/pos-orders`, body);
-      const r = await api("POST", `/v1/orders/${o.order.id}/pay`, method === "PN" ? { method, phone_number: phone.value.replace(/\D/g, "") } : { method });
-      showSale(r);
+      clearTicket();
+      const payment = method === "PN" ? { method, phone_number: phone.value.replace(/\D/g, "") } : { method };
+      const requestPayment = async () => showSale(await api("POST", `/v1/orders/${o.order.id}/pay`, payment));
+      try {
+        await requestPayment();
+      } catch (err) {
+        fill(sale, h("div", { class: "ticket" }, money(o.order.total_cents),
+          h("button", { onclick: run(requestPayment) }, "Reintentar cobro del pedido")));
+        throw err;
+      }
     } finally { chargeButtons.forEach((button) => { button.disabled = false; }); }
   });
   const showSale = (o) => {
@@ -1576,22 +1583,21 @@ async function clientelaTab(ctx) {
     const paint = (o) => {
       const p = o.payment;
       const qr = p && normalizeQrImage(p.qr_image);
-      const done = o.status === "PAID";
+      const done = o.status === "PAID" || p?.status === "CONFIRMED";
       const expired = p && p.status === "EXPIRED";
       fill(box,
-        h("div", { class: "spread" }, done ? state("PAID") : expired ? h("span", { class: "chip warn" }, "Código vencido") : p ? state(p.status === "REQUESTED" ? "PENDING" : p.status) : null,
+        h("div", { class: "spread" }, done ? state(o.status === "PAID" ? "PAID" : "CONFIRMED") : expired ? h("span", { class: "chip warn" }, "Código vencido") : p ? state(p.status === "REQUESTED" ? "PENDING" : p.status) : null,
           h("b", { class: "money" }, fmtMoney(o.balance_cents))),
-        h("p", { class: "meta" }, done ? "Confirmado por el banco. Nada se cobró de más." : expired
+        h("p", { class: "meta" }, done ? (o.status === "PAID" ? "Confirmado por el banco. Nada se cobró de más." : `Abono de ${fmtMoney(p.amount_cents)} confirmado. Saldo pendiente: ${fmtMoney(o.balance_cents)}.`) : expired
           ? "Venció el código, no la deuda: puedes generar otro por lo que aún debe."
           : "El dinero va directo a tu cuenta; el saldo baja cuando el banco confirma."),
         qr && !done && !expired ? h("img", { class: "qr", src: qr, alt: "QR CoDi para el cobro" }) : null,
         h("div", { class: "row" },
           done ? null : expired
-            ? h("button", { class: "primary", onclick: run(async () => paint(await api("POST", `/v1/orders/${o.id}/pay`, { method: "QR" }))) }, "Generar código nuevo")
+            ? h("button", { class: "primary", onclick: run(async () => paint(await api("POST", `/v1/orders/${o.id}/pay`, { method: "QR", amount_cents: p.amount_cents }))) }, "Generar código nuevo")
             : h("button", { onclick: run(async () => paint(await api("POST", `/v1/orders/${o.id}/refresh`))), disabled: off }, "Consultar a pey"),
-          !off && !done && !expired ? h("button", { class: "ghost", onclick: run(async () => paint((await api("POST", `/v1/dev/fixture/orders/${o.id}/pay`, {})).order)) }, "Simular pago (modo prueba)") : null,
+          CONFIG.payments_mode === "fixture" && !done && !expired ? h("button", { class: "ghost", onclick: run(async () => paint((await api("POST", `/v1/dev/fixture/orders/${o.id}/pay`, {})).order)) }, "Simular pago (modo prueba)") : null,
           done ? h("button", { class: "ghost", onclick: onDone }, "Volver a la libreta") : null));
-      if (done) onDone();
     };
     paint(order);
     return box;
@@ -1606,8 +1612,8 @@ async function clientelaTab(ctx) {
       h("div", { class: "row" },
         h("button", { class: "primary", disabled: off, onclick: run(async () => {
           const cents = Math.round(Number(amount.value || 0) * 100);
-          if (!cents || cents < 1) { toast("Escribe cuánto le cobras", "error"); return; }
-          const r = await api("POST", `/v1/orders/${order.id}/pay`, { method: "QR", ...(cents >= order.balance_cents ? {} : { amount_cents: cents }) });
+          if (!Number.isSafeInteger(cents) || cents < 1 || cents > order.balance_cents) { toast("Escribe un importe entre un centavo y el saldo pendiente", "error"); return; }
+          const r = await api("POST", `/v1/orders/${order.id}/pay`, { method: "QR", amount_cents: cents });
           swap(chargePanel(r, onPaid));
         }) }, icon("qr", "sm"), order.balance_cents === order.total_cents ? "Cobrar" : "Pedir abono"),
         h("button", { class: "ghost", onclick: onBack }, "Volver")));
@@ -1639,6 +1645,8 @@ async function clientelaTab(ctx) {
   // ---------- ficha de una clienta ----------
   const renderCustomer = (customerId) => {
     api("GET", `/v1/sites/${id}/customers/${customerId}`).then((c) => {
+      const summary = list.find((item) => item.id === customerId);
+      if (summary) Object.assign(summary, { outstanding_cents: c.outstanding_cents, open_orders: c.open_orders, next_due_at: c.next_due_at });
       const open = c.orders.filter((o) => o.status === "OPEN");
       const balanceOf = (o) => (o.status === "OPEN" ? o.total_cents - (o.paid_cents || 0) : 0);
       const swapAsk = (o) => { const b = { ...o, balance_cents: balanceOf(o) }; fill(host, askAbono(b, () => renderCustomer(customerId), () => renderCustomer(customerId))); };
