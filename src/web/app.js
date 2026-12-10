@@ -864,7 +864,7 @@ function buildNumbers(summary) {
       h("p", { class: "dash-label" }, live ? "Cobrado" : "Cobrado en modo prueba"),
       dashFigure(lead),
       h("p", { class: "dash-caption" }, live
-        ? "Confirmado por el banco. ISyMarket no retiene ese dinero."
+        ? "Pago confirmado por Pey. ISyMarket no retiene ese dinero."
         : "Cobros sintéticos del fixture de pey: no es dinero real. Lo que confirma el banco se cuenta aparte, aquí abajo.")),
     side.length
       ? h("div", { class: "dash-figures" }, side.map(([cents, label]) => h("div", {}, h("b", { class: "money" }, fmtMoney(cents)), h("span", {}, label))))
@@ -1769,9 +1769,9 @@ async function clientelaTab(ctx) {
       fill(box,
         h("div", { class: "spread" }, done ? state(o.status === "PAID" ? "PAID" : "CONFIRMED") : expired ? h("span", { class: "chip warn" }, "Código vencido") : p ? state(p.status === "REQUESTED" ? "PENDING" : p.status) : null,
           h("b", { class: "money" }, fmtMoney(o.balance_cents))),
-        h("p", { class: "meta" }, done ? (o.status === "PAID" ? "Confirmado por el banco. Nada se cobró de más." : `Abono de ${fmtMoney(p.amount_cents)} confirmado. Saldo pendiente: ${fmtMoney(o.balance_cents)}.`) : expired
+        h("p", { class: "meta" }, done ? (o.status === "PAID" ? "Pago confirmado por Pey. Nada se cobró de más." : `Abono de ${fmtMoney(p.amount_cents)} confirmado. Saldo pendiente: ${fmtMoney(o.balance_cents)}.`) : expired
           ? "Venció el código, no la deuda: puedes generar otro por lo que aún debe."
-          : "El dinero va directo a tu cuenta; el saldo baja cuando el banco confirma."),
+          : "El cobro llega a la cuenta Pey de quien opera la tienda; el saldo baja cuando Pey confirma el pago."),
         qr && !done && !expired ? h("img", { class: "qr", src: qr, alt: "QR CoDi para el cobro" }) : null,
         h("div", { class: "row" },
           done ? null : expired
