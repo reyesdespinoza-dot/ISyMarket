@@ -1835,7 +1835,7 @@ async function clientelaTab(ctx) {
       const openRow = (o) => h("div", { class: "cl-fiado" },
         h("div", { class: "cl-fiado-main" },
           h("b", {}, o.concept || "Fiado"),
-          h("span", { class: "meta" }, (o.paid_cents ? `Le faltan ${fmtMoney(balanceOf(o))} de ` : "Se lo anotaste ") + `${fmtMoney(o.total_cents)} · ${when(o.created_at)}`)),
+          h("span", { class: "meta" }, (o.paid_cents ? `Le faltan ${fmtMoney(balanceOf(o))} de ` : "Se lo anotaste ") + `${fmtMoney(o.total_cents)} · `, when(o.created_at))),
         h("span", { class: "cl-balance money" }, fmtMoney(balanceOf(o))),
         h("button", { class: "primary", disabled: off, onclick: () => swapAsk(o) }, balanceOf(o) < o.total_cents ? "Pedir abono" : "Cobrar"));
       fill(host,
@@ -1851,7 +1851,7 @@ async function clientelaTab(ctx) {
           open.length ? h("div", { class: "cl-list" }, open.map(openRow)) : h("p", { class: "meta" }, "Nada pendiente: está al corriente."),
           c.orders.length > open.length ? h("details", { class: "cl-history" }, h("summary", {}, "Historial completo"), h("div", { class: "cl-list" }, c.orders.filter((o) => o.status !== "OPEN").map((o) =>
             h("div", { class: "cl-fiado cl-fiado-done" },
-              h("div", { class: "cl-fiado-main" }, h("b", {}, o.concept || "Fiado"), h("span", { class: "meta" }, `Pagó ${fmtMoney(o.paid_cents || o.total_cents)} · ${when(o.created_at)}`)),
+              h("div", { class: "cl-fiado-main" }, h("b", {}, o.concept || "Fiado"), h("span", { class: "meta" }, `Pagó ${fmtMoney(o.paid_cents || o.total_cents)} · `, when(o.created_at))),
               state(o.status), h("span", { class: "cl-balance money" }, fmtMoney(o.total_cents)))))) : null));
     }).catch(() => renderList("all"));
   };

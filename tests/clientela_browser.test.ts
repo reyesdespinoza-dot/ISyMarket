@@ -39,6 +39,9 @@ test("Caja conserva el ticket al fallar y Mi clientela renueva y confirma el abo
 
     await page.getByRole("tab", { name: "Mi clientela" }).click();
     await page.getByRole("button", { name: /Lupe/ }).click();
+    // La fecha de cada anotación es un <time>, no el texto «[object HTMLTimeElement]».
+    await page.locator(".cl-fiado-main .meta time").first().waitFor();
+    expect(await page.locator("#view").innerText()).not.toContain("[object");
     await page.getByRole("button", { name: "Cobrar", exact: true }).click();
     await page.getByRole("spinbutton").fill("50");
     await page.getByRole("button", { name: "Cobrar", exact: true }).click();
