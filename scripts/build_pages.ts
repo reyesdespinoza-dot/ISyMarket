@@ -28,6 +28,8 @@ const commonAssetRewrites = (s: string) =>
     .replaceAll('url("/font-fraunces.woff2")', 'url("./font-fraunces.woff2")')
     .replaceAll('href="/icon.svg"', 'href="./icon.svg"')
     .replaceAll('href="/app.css"', 'href="./app.css"')
+    .replaceAll('href="/descubre.css"', 'href="./descubre.css"')
+    .replaceAll('src="/descubre.js"', 'src="./descubre.js"')
     .replaceAll('href="/facil.css"', 'href="./facil.css"')
     .replaceAll('href="/studio.css"', 'href="./studio.css"')
     .replaceAll('href="/tienda.css"', 'href="./tienda.css"')
@@ -39,7 +41,7 @@ const commonAssetRewrites = (s: string) =>
     .replaceAll('href="/"', 'href="./"');
 
 // 1. HTML shells: rewrite paths + inject pages_demo_shim.js before module script
-for (const html of ["index.html", "facil.html", "studio.html", "tienda.html"]) {
+for (const html of ["index.html", "facil.html", "studio.html", "tienda.html", "descubre.html"]) {
   rewriteFile(html, (s) =>
     commonAssetRewrites(s).replace(
       /<script src="([^"]+)" type="module"><\/script>/,
@@ -49,7 +51,7 @@ for (const html of ["index.html", "facil.html", "studio.html", "tienda.html"]) {
 }
 
 // 2. CSS files: rewrite @font-face paths
-for (const css of ["app.css", "facil.css", "studio.css", "tienda.css"]) {
+for (const css of ["app.css", "facil.css", "studio.css", "tienda.css", "descubre.css"]) {
   rewriteFile(css, commonAssetRewrites);
 }
 
@@ -57,8 +59,15 @@ for (const css of ["app.css", "facil.css", "studio.css", "tienda.css"]) {
 rewriteFile("app.js", (s) =>
   s
     .replaceAll('href: "/facil"', 'href: "./facil.html"')
+    .replaceAll('href: "/descubre"', 'href: "./descubre.html"')
     .replaceAll('href: "/studio"', 'href: "./studio.html"')
     .replaceAll('import("/showcase.js")', 'import("./showcase.js")'),
+);
+
+rewriteFile("descubre.js", (s) =>
+  s.replaceAll('href: "/facil"', 'href: "./facil.html"')
+    .replaceAll('`/facil?', '`./facil.html?')
+    .replaceAll('"/facil?', '"./facil.html?'),
 );
 
 rewriteFile("facil.js", (s) =>
