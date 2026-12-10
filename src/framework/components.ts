@@ -174,13 +174,13 @@ const BUILTIN_COMPONENTS: ComponentManifest[] = [
     required_capabilities: [],
     props_schema: {
       badge: { type: "string", label: "Etiqueta", max_length: 40, default: "PROMOCIÓN" },
-      headline: { type: "string", label: "Titular", required: true, max_length: 140, default: "Envío gratis en pedidos mayores a $499 MXN" },
+      headline: { type: "string", label: "Titular", required: true, max_length: 140, default: "Envío gratis en pedidos mayores a 499.00 MXN" },
       subcopy: { type: "string", label: "Detalle", max_length: 220, default: "Válido hoy en tienda en línea con pago directo sin comisiones ocultas." },
       cta_label: { type: "string", label: "Botón", max_length: 40, default: "Aprovechar ahora" },
     },
     default_props: {
       badge: "PROMOCIÓN",
-      headline: "Envío gratis en pedidos mayores a $499 MXN",
+      headline: "Envío gratis en pedidos mayores a 499.00 MXN",
       subcopy: "Válido hoy en tienda en línea con pago directo sin comisiones ocultas.",
       cta_label: "Aprovechar ahora",
     },

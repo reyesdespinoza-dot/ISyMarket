@@ -293,7 +293,7 @@ describe("Conversational Editor & CoDIA Commercial Assistant", () => {
     expect(convA.status).toBe(201);
     expect(convA.json?.engine).toBe("local-parser");
     const insightsA = (convA.json?.insights as Array<{ kind: string; lines: string[] }>) ?? [];
-    expect(insightsA.some((i) => i.kind === "sales" && i.lines.join(" ").includes("$90 MXN"))).toBe(true);
+    expect(insightsA.some((i) => i.kind === "sales" && i.lines.join(" ").includes("90.00 MXN"))).toBe(true);
 
     // 5. Tenant isolation: Merchant B asking about Merchant A's site_id gets NO sales leak
     const convB = await jsonReq(

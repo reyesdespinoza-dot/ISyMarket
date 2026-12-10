@@ -167,8 +167,8 @@ label .hint { font-weight: 400; color: var(--mute); }
 form.stack { display: grid; gap: var(--s-4); max-width: 680px; }
 .fields { display: grid; gap: var(--s-4); grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
 .input-affix { position: relative; display: flex; align-items: center; }
-.input-affix > span { position: absolute; left: 12px; color: var(--mute); pointer-events: none; }
-.input-affix > input { padding-left: 24px; text-align: right; font-variant-numeric: tabular-nums; }
+.input-affix > span { position: absolute; right: 12px; color: var(--mute); pointer-events: none; }
+.input-affix > input { padding-left: 12px; padding-right: 46px; text-align: right; font-variant-numeric: tabular-nums; }
 
 /* ---------- chips & labels */
 .chip { display: inline-flex; align-items: center; gap: 6px; font-size: var(--t-xs); font-weight: 600; letter-spacing: .02em; padding: 3px 10px; border-radius: var(--r-pill); background: var(--sunken); color: var(--ink-2); white-space: nowrap; }

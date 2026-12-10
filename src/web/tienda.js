@@ -16,7 +16,7 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 const icon = (name) => h("span", { class: "i i-" + name, "aria-hidden": "true" });
-const mxn = (c) => (c / 100).toLocaleString("es-MX", { style: "currency", currency: "MXN" });
+const mxn = (c) => (c / 100).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " MXN";
 const folio = (id) => String(id || "").slice(-8).toUpperCase();
 
 let toastTimer = null;
