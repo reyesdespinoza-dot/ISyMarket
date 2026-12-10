@@ -16,7 +16,9 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 const icon = (name) => h("span", { class: "i i-" + name, "aria-hidden": "true" });
-const mxn = (c) => (c / 100).toLocaleString("es-MX", { style: "currency", currency: "MXN" });
+const mxn = (c) => (c / 100).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " MXN";
+/** Hackatón §9: radio de «De vecinito» en texto legible (metros o kilómetros). */
+const vecinitoRadiusKm = (cat) => { const m = Number(cat.vecinito?.radius_m) || 0; return m >= 1000 ? `${(m / 1000).toLocaleString("es-MX")} km a la redonda` : `${m} m a la redonda`; };
 const folio = (id) => String(id || "").slice(-8).toUpperCase();
 
 let toastTimer = null;
@@ -190,6 +192,31 @@ async function store(slug) {
   const total = h("strong", {}, mxn(0));
   const go = h("button", { class: "primary", disabled: true, type: "button" }, "Pedir y pagar");
 
+  // ---------- Hackatón §10 «¿Para el chesco?» — UI exacta del brief ----------
+  // ◉ «¡Sí, para el chesco! 😊» (sin importe al elegirlo) + «¿Cuánto?» con placeholder
+  // translúcido y MXN a la derecha · ○ «Sin gratificación 😢». Numérico ≥ 0, hasta 2
+  // decimales, sin mínimos, sin sugerencias, sin precarga; vacío = 0; total en vivo.
+  const tipField = h("input", { class: "tip-amount", type: "text", inputmode: "decimal", placeholder: "¿Cuánto?", "aria-label": "Cantidad para el chesco en pesos", maxlength: "9", disabled: true });
+  const tipYes = h("input", { type: "radio", name: "chesco", id: "chesco-yes" });
+  const tipNo = h("input", { type: "radio", name: "chesco", id: "chesco-no", checked: true });
+  const tipHowWrap = h("div", { class: "tip-how", hidden: true }, h("label", { for: "tip-amount" }, "¿Cuánto?"), h("div", { class: "tip-affix" }, tipField, h("span", { class: "tip-mxn", "aria-hidden": "true" }, "MXN")));
+  const chesco = h("fieldset", { class: "chesco" },
+    h("legend", {}, "¿Para el chesco?"),
+    h("label", { class: "tip-opt" }, tipYes, h("span", {}, "¡Sí, para el chesco! 😊")),
+    tipHowWrap,
+    h("label", { class: "tip-opt" }, tipNo, h("span", {}, "Sin gratificación 😢")));
+  const tipCentsNow = () => {
+    if (!tipYes.checked) return 0;
+    const raw = tipField.value.trim().replace(",", ".");
+    if (raw === "") return 0; // vacío = 0
+    if (!/^\d{1,7}(\.\d{1,2})?$/.test(raw)) return NaN; // ≥ 0, hasta 2 decimales
+    return Math.round(Number(raw) * 100);
+  };
+  const tipOk = () => { const c = tipCentsNow(); return Number.isInteger(c) && c >= 0; };
+  tipYes.addEventListener("change", () => { if (tipYes.checked) { tipHowWrap.hidden = false; tipField.disabled = false; tipField.focus(); } refresh(); });
+  tipNo.addEventListener("change", () => { if (tipNo.checked) { tipHowWrap.hidden = true; tipField.disabled = true; refresh(); } });
+  tipField.addEventListener("input", refresh);
+
   const deliveryLabel = (shipCents) => {
     if (!shipping?.delivery_enabled || deliveryMode !== "DELIVERY") return "Recoger en tienda";
     return shipCents ? `Envío ${mxn(shipCents)}` : "Envío gratis";
@@ -206,11 +233,13 @@ async function store(slug) {
       deliveryWarn.textContent = hasNonShippable ? "Tu carrito incluye productos que solo se recogen en tienda." : (shipping.notes || "");
     }
     const shipCents = shipping?.delivery_enabled && deliveryMode === "DELIVERY" && subtotal > 0 ? (shipping.free_over_cents != null && subtotal >= shipping.free_over_cents ? 0 : (shipping.flat_fee_cents || 0)) : 0;
-    total.textContent = mxn(subtotal + shipCents);
+    // §10: total en vivo — el chesco se suma al vuelo; vacío cuenta como 0.
+    const tip = tipCentsNow();
+    total.textContent = mxn(subtotal + shipCents + (Number.isInteger(tip) ? tip : 0));
     subLine.textContent = count
       ? `${count} artículo${count === 1 ? "" : "s"} · ${deliveryLabel(shipCents)}`
       : "Elige un producto del catálogo para pagar.";
-    go.disabled = subtotal === 0;
+    go.disabled = subtotal === 0 || !tipOk();
   };
   pickupBtn.addEventListener("click", () => { deliveryMode = "PICKUP"; refresh(); });
   deliveryBtn.addEventListener("click", () => { if (!deliveryBtn.disabled) { deliveryMode = "DELIVERY"; refresh(); } });
@@ -234,6 +263,10 @@ async function store(slug) {
   go.addEventListener("click", safe(async () => {
     const items = [...cart.values()].map((it) => ({ sku: it.sku, qty: it.qty, ...(it.variant ? { variant: it.variant } : {}) }));
     const payload = { items };
+    // §10: propina voluntaria — vacío = 0, hasta 2 decimales, ≥ 0.
+    if (!tipOk()) { fieldError(tipField, "Escribe el chesco con hasta 2 decimales, por ejemplo 15.50", "tip-amount-error"); tipField.focus(); return; }
+    clearFieldError(tipField, "tip-amount-error");
+    payload.tip_cents = tipCentsNow();
     if (shipping?.delivery_enabled && deliveryMode === "DELIVERY") {
       const addr = addrInput.value.trim();
       if (addr.length < 5) { fieldError(addrInput, "Escribe una dirección de al menos 5 caracteres.", "delivery-address-error"); addrInput.focus(); return; }
@@ -259,7 +292,13 @@ async function store(slug) {
     }));
   }
   if (shipping?.delivery_enabled) sections.push(h("div", { class: "delivery-box" }, h("strong", {}, "Entrega"), h("div", { class: "delivery-modes" }, pickupBtn, deliveryBtn), deliveryWarn, addrWrap));
-  if (products.length) sections.push(h("div", { class: "cart" }, h("div", { class: "cart-summary" }, h("span", { class: "cart-label" }, "Total"), total), go, subLine));
+  // §9: badge «De vecinito» cuando el comerciante activó su disponibilidad de proximidad.
+  if (cat.vecinito?.enabled) sections.push(h("div", { class: "vecinito-box" },
+    h("strong", {}, "De vecinito 🏘️"),
+    h("span", { class: "badge-vecinito" }, "De vecinito"),
+    h("p", { class: "delivery-note" }, `Cobertura: ${vecinitoRadiusKm(cat)} · Capacidad: ${cat.vecinito.capacity} pedidos al mismo tiempo · Tiempo prometido: ${cat.vecinito.prep_minutes} minutos${cat.vecinito.hours ? ` · Horario: ${cat.vecinito.hours}` : ""}`),
+    h("p", { class: "delivery-note" }, "Sin cargo obligatorio por pedirle a tu vecino. Si quieres, le dejas un chesco abajo; es voluntario y no cambia tu lugar en la fila.")));
+  if (products.length) sections.push(h("div", { class: "cart" }, h("div", { class: "cart-summary" }, h("span", { class: "cart-label" }, "Total"), total), chesco, go, subLine));
   main.replaceChildren(...sections);
   refresh();
   finish();
@@ -269,6 +308,11 @@ async function store(slug) {
 
 let pollTimer = null, pollDelay = 3000, pollStopped = false, pollTick = 0, currentOrderId = "", currentStatus = "", currentHasOpenPayment = false;
 let payBlocker = null;
+let displayedNegotiation = "";
+function negotiationState(order) {
+  const proposal = order.negotiation;
+  return JSON.stringify([order.negotiation_required, proposal?.status, proposal?.prep_minutes, proposal?.expires_at]);
+}
 function stopPolling() { pollStopped = true; if (pollTimer) clearTimeout(pollTimer); pollTimer = null; }
 function expiryText(expiresAt) {
   const time = Date.parse(expiresAt || "");
@@ -293,7 +337,7 @@ function schedulePoll() {
       pollDelay = 3000;
       const p = next.payment;
       currentHasOpenPayment = Boolean(next.status === "OPEN" && p && ["REQUESTED", "AWAITING_BANK", "UNKNOWN", "CREATING"].includes(p.status));
-      if (next.status !== currentStatus) { currentStatus = next.status; await orderPage(currentOrderId); }
+      if (next.status !== currentStatus || negotiationState(next) !== displayedNegotiation) await orderPage(currentOrderId, next);
       else { updateOrderLive(next); schedulePoll(); }
     } catch { pollDelay = Math.min(10000, pollDelay + 2000); schedulePoll(); }
   }, pollDelay);
@@ -419,6 +463,17 @@ async function renderReceiptPng(order, receiptData) {
   ctx.lineWidth = 1.5;
   ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(width - pad, y); ctx.stroke();
 
+  // Hackatón §10: el chesco aparece como línea propia cuando el cliente dejó gratificación.
+  if (order.tip_cents > 0) {
+    y += 22;
+    ctx.fillStyle = "#0f172a";
+    ctx.font = "600 14px Inter, system-ui, sans-serif";
+    ctx.fillText("Chesco 😊", pad, y);
+    ctx.textAlign = "right";
+    ctx.fillText(mxn(order.tip_cents), width - pad, y);
+    ctx.textAlign = "left";
+  }
+
   y += 28;
   ctx.fillStyle = "#0f172a";
   ctx.font = "700 16px Inter, system-ui, sans-serif";
@@ -449,6 +504,7 @@ function receiptShareText(order, receiptData) {
     `Comprobante de pago · ${order.store?.name || "ISyMarket"}`,
     `Folio: ${folio(order.id)}`,
     `Total: ${mxn(order.total_cents)} (${s.payment_method === "CARD" ? "Tarjeta" : "CoDi / Pey"})`,
+    order.tip_cents > 0 ? `Chesco 😊: ${mxn(order.tip_cents)}` : "",
     s.transaction_id ? `Transacción pey: ${s.transaction_id}` : "",
     hash ? `SHA-256: ${hash}…` : "",
     items ? `\nDetalle:\n${items}` : "",
@@ -462,10 +518,19 @@ function payBlockerCopy(blocker) {
       detail: "El negocio aún no registró su cuenta bancaria (CLABE) en ISyMarket. Puedes pagar en el mostrador o pedirle al negocio que la registre.",
     };
   }
+  if (blocker?.code === "NEGOTIATION_REQUIRED") {
+    return {
+      title: "Primero acuerda el tiempo de preparación.",
+      detail: "Esta tienda cobra sólo cuando tú aceptas el tiempo que te proponga. Espera su propuesta aquí: nadie cobra nada antes.",
+    };
+  }
+  if (blocker?.code === "PROPOSAL_EXPIRED") {
+    return { title: "La propuesta de tiempo venció.", detail: "Pídele al negocio que te proponga de nuevo el tiempo de preparación." };
+  }
   return { title: "No se pudo iniciar el pago.", detail: "Vuelve a intentarlo en un momento o paga en el mostrador." };
 }
 
-async function orderPage(id) {
+async function orderPage(id, latest) {
   stopPolling(); currentOrderId = id; pollStopped = false; pollTick = 0;
   if (!tokenFor(id)) {
     main.replaceChildren(stateView({
@@ -477,7 +542,8 @@ async function orderPage(id) {
     finish();
     return;
   }
-  const o = await api("GET", `/v1/orders/${encodeURIComponent(id)}`, null, id);
+  const o = latest ?? await api("GET", `/v1/orders/${encodeURIComponent(id)}`, null, id);
+  displayedNegotiation = negotiationState(o);
   currentStatus = o.status;
   currentHasOpenPayment = Boolean(o.status === "OPEN" && o.payment && ["REQUESTED", "AWAITING_BANK", "UNKNOWN", "CREATING"].includes(o.payment.status));
 
@@ -492,7 +558,9 @@ async function orderPage(id) {
   const lines = h("table", { class: "lines" },
     h("caption", { class: "sr" }, "Resumen del pedido"),
     h("thead", { class: "sr" }, h("tr", {}, h("th", { scope: "col" }, "Producto"), h("th", { scope: "col" }, "Importe"))),
-    h("tbody", {}, ...itemRows, h("tr", {}, h("td", {}, h("b", {}, "Total")), h("td", {}, h("b", {}, mxn(o.total_cents))))));
+    h("tbody", {}, ...itemRows,
+      o.tip_cents > 0 ? h("tr", { class: "tip-row" }, h("td", {}, "Chesco 😊"), h("td", {}, mxn(o.tip_cents))) : null,
+      h("tr", {}, h("td", {}, h("b", {}, "Total")), h("td", {}, h("b", {}, mxn(o.total_cents))))));
 
   const statusText = { OPEN: "Pendiente de pago", PAID: "Pagado · confirmado por pey", CANCELLED: "Cancelado" }[o.status] || o.status;
   const pill = h("span", { id: "order-status", class: "status-pill " + o.status, "aria-live": "polite" }, statusText);
@@ -571,7 +639,30 @@ async function orderPage(id) {
     parts.push(h("div", { class: "receipt-actions" }, dlPng, shareWa, dlJson));
   } else if (o.status === "OPEN") {
     const p = o.payment, open = p && ["REQUESTED", "AWAITING_BANK", "UNKNOWN", "CREATING"].includes(p.status);
-    if (!open) {
+    // Hackatón §6: acuerdo de tiempo ANTES del pago. PROPOSED -> el cliente responde aquí;
+    // requerida sin propuesta -> espera a que el negocio mande su tiempo. Aceptar NO es pagar.
+    const neg = o.negotiation;
+    const answer = (accept) => safe(async (e) => {
+      const button = e.currentTarget;
+      setBusy(button, true);
+      try {
+        const updated = await api("POST", `/v1/orders/${encodeURIComponent(id)}/answer`, { accept }, id);
+        payBlocker = null;
+        await orderPage(id, updated);
+      } finally { setBusy(button, false); }
+    });
+    if (neg && neg.status === "PROPOSED") {
+      parts.push(h("div", { class: "notice notice-info" }, icon("clock"), h("div", {}, h("b", {}, `El negocio dice: «listo en ${neg.prep_minutes} minutos».`), " ¿Te esperas? Aceptar no cobra nada: el pago lo autorizas tú después, si quieres.")));
+      parts.push(h("div", { class: "pay-choices" },
+        h("button", { type: "button", class: "choice choice-on", onclick: answer(true) }, icon("check"), h("span", { class: "choice-text" }, h("span", { class: "choice-title" }, `Sí, me espero ${neg.prep_minutes} minutos`), h("span", { class: "choice-desc" }, "Después eliges cómo pagar"))),
+        h("button", { type: "button", class: "choice", onclick: answer(false) }, icon("x"), h("span", { class: "choice-text" }, h("span", { class: "choice-title" }, "No, gracias"), h("span", { class: "choice-desc" }, "El pedido se cancela y nadie paga nada")))));
+    } else if (neg && neg.status === "EXPIRED") {
+      parts.push(h("div", { class: "notice notice-warn" }, icon("clock"), h("div", {}, h("b", {}, "La propuesta de tiempo venció."), " Pídele al negocio que te proponga de nuevo el tiempo; sin propuesta aceptada no hay cobro.")));
+    } else if (o.negotiation_required && (!neg || neg.status !== "ACCEPTED") && !open) {
+      parts.push(h("div", { class: "notice notice-info" }, icon("clock"), h("div", {}, h("b", {}, "Pide. Acuerda. Paga. Recoge."), " El negocio te va a proponer el tiempo de preparación de tu pedido. Cuando lo mande, aparece aquí para que aceptes o rechaces. Nadie cobra nada antes de que tú aceptes.")));
+    }
+    const waitingForAgreement = neg?.status === "PROPOSED" || (o.negotiation_required && neg?.status !== "ACCEPTED");
+    if (!open && !waitingForAgreement) {
       if (payBlocker) {
         const copy = payBlockerCopy(payBlocker);
         parts.push(h("div", { class: "notice notice-warn" }, icon("alert"), h("div", {}, h("b", {}, copy.title), " ", copy.detail)));
@@ -600,7 +691,7 @@ async function orderPage(id) {
         const link = withPayment(h("button", { type: "button", class: "choice" }, icon("card"), h("span", { class: "choice-text" }, h("span", { class: "choice-title" }, "Pagar con tarjeta"), h("span", { class: "choice-desc" }, "Se abre el sitio seguro de pey"))), async () => { await api("POST", `/v1/orders/${encodeURIComponent(id)}/pay`, { method: "LINK" }, id); });
         parts.push(h("div", { class: "pay-choices" }, qr, link));
       }
-    } else {
+    } else if (open) {
       const expiry = expiryText(p.expires_at);
       const dead = !expiry || expiry.time <= Date.now();
       if (p.method === "QR" && validQrImage(p.qr_image) && !dead) {

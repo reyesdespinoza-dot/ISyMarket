@@ -17,7 +17,7 @@ export interface Showcase { update(products: ShowcaseProduct[], accent?: string)
 
 const MAX_ITEMS = 8;
 const RING = 1.5;
-const mxn = (c: number) => (c / 100).toLocaleString("es-MX", { style: "currency", currency: "MXN", maximumFractionDigits: c % 100 ? 2 : 0 });
+const mxn = (c: number) => (c / 100).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " MXN";
 
 function wrap(ctx: CanvasRenderingContext2D, text: string, width: number, maxLines: number): string[] {
   const words = text.split(/\s+/).filter(Boolean);

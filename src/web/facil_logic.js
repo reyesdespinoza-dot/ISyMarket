@@ -229,17 +229,15 @@ export function parsePriceToCents(raw) {
   }
   const cents = Math.round(num * 100);
   if (cents > 5_000_000) {
-    return { ok: false, cents: 0, error: "El precio máximo por producto es $50,000 MXN." };
+    return { ok: false, cents: 0, error: "El precio máximo por producto es 50,000.00 MXN." };
   }
   return { ok: true, cents, error: null };
 }
 
 export function formatMxn(cents) {
+  // Hackatón: precios siempre «120.00 MXN» — dos decimales, sin símbolo.
   const n = Number(cents || 0) / 100;
-  return "$" + n.toLocaleString("es-MX", {
-    minimumFractionDigits: Number(cents || 0) % 100 === 0 ? 0 : 2,
-    maximumFractionDigits: 2,
-  });
+  return n.toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " MXN";
 }
 
 /**

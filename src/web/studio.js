@@ -20,7 +20,7 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 
-const mxn = (c) => (Number(c || 0) / 100).toLocaleString("es-MX", { style: "currency", currency: "MXN" });
+const mxn = (c) => (Number(c || 0) / 100).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " MXN";
 let toastTimer = null;
 function toast(msg) {
   const t = $("#toast");
