@@ -72,6 +72,19 @@ const SHOP = /^\/v1\/(public\/stores\/[^/]+\/(orders|quote)|orders\/[^/]+\/(pay|
 /** Public PeyHost checkout routes eligible for allowlisted cross-origin browser requests (static storefronts on Netlify, etc.). */
 const PEYHOST_CORS_PATH = /^\/v1\/(health|config|capabilities|framework\/(profiles|components)|public\/stores\/[a-z0-9][a-z0-9-]{1,38}[a-z0-9](?:\/(orders|quote))?|orders\/ord_[0-9a-z]{26}(?:\/(pay|refresh|receipt))?)$/;
 
+/**
+ * Client address for rate limits and the denied-request log. Behind a reverse proxy (trustProxy)
+ * the proxy APPENDS the address it saw to X-Forwarded-For, so only the right-most entry is
+ * trustworthy: everything to its left came from the client and can be forged at will.
+ */
+export function clientAddress(req: Request, server: { requestIP?: (r: Request) => { address: string } | null } | undefined, trustProxy?: boolean): string {
+  if (trustProxy) {
+    const last = req.headers.get("x-forwarded-for")?.split(",").map((s) => s.trim()).filter(Boolean).pop();
+    if (last) return last;
+  }
+  return server?.requestIP?.(req)?.address || "local";
+}
+
 export function matchCorsOrigin(origin: string | null, allowlist?: string[]): string | null {
   if (!origin || !allowlist?.length) return null;
   let u: URL;
@@ -483,8 +496,7 @@ export function createApp(db: DB, opts: AppOptions) {
   };
   return async function fetch(req: Request, server?: { requestIP?: (r: Request) => { address: string } | null }): Promise<Response> {
     const rid = newId("req");
-    const fwdIp = opts.trustProxy ? req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() : undefined;
-    const clientIp = fwdIp || server?.requestIP?.(req)?.address || "local";
+    const clientIp = clientAddress(req, server, opts.trustProxy);
     const res = await inner(req, server);
     if (res.status === 401 || res.status === 403 || res.status === 429) {
       let code = String(res.status);
@@ -509,8 +521,7 @@ export function createApp(db: DB, opts: AppOptions) {
 
   async function inner(req: Request, server?: { requestIP?: (r: Request) => { address: string } | null }): Promise<Response> {
     const url = new URL(req.url);
-    const fwd = opts.trustProxy ? req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() : undefined;
-    const ip = fwd || server?.requestIP?.(req)?.address || "local";
+    const ip = clientAddress(req, server, opts.trustProxy);
     let retry = limiter.hit("global", ip);
     if (retry) return tooMany(retry);
     if (req.method === "OPTIONS" && PEYHOST_CORS_PATH.test(url.pathname)) {
