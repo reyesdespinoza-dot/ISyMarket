@@ -30,6 +30,8 @@ export interface ProhibitedCategory {
   id: string;
   label: string;
   terms: string[];
+  /** Regex sources over normalized text (lowercase, no accents/punctuation), word-bounded. */
+  patterns: string[];
 }
 
 export const MAX_LISTING_PRICE_CENTS: number;

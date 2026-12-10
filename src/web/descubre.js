@@ -24,11 +24,14 @@ import {
   buildProposal,
   nameProposals,
   wizardSuggestions,
+  newCreateAttempt,
+  runCreateAttempt,
 } from "./descubre_logic.js";
 
 const PROGRESS_KEY = "ism.descubre.progress.v1";
 const STUDIO_STORE_KEY = "ism.studio.v1";
 const FACIL_DRAFT_KEY = "ism.facil.draft.v1";
+const ATTEMPT_KEY = "ism.descubre.attempt.v1";
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -102,13 +105,15 @@ function resetAll() {
   state.qError = "";
   state.proposal = null;
   try { localStorage.removeItem(PROGRESS_KEY); } catch {}
+  restartAttempt();
   render();
 }
 
-async function api(method, path, body, tokenOverride) {
+async function api(method, path, body, tokenOverride, idempotencyKey) {
   const headers = { "content-type": "application/json" };
   const tok = tokenOverride !== undefined ? tokenOverride : state.config?.token;
   if (tok) headers.authorization = `Bearer ${tok}`;
+  if (idempotencyKey) headers["idempotency-key"] = idempotencyKey;
   const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
@@ -223,15 +228,33 @@ function readStudioAccount() {
   }
 }
 
-async function createAccount(name) {
-  const suffix = Math.random().toString(36).slice(2, 7);
-  const u = await api("POST", "/v1/users", { handle: `comerciante_${suffix}`, name: name || "Mi Negocio" }, null);
-  const prov = await api("POST", "/v1/providers", { display_name: name || "Mi Negocio", kind: "HUMAN", capabilities: ["commerce"] }, u.token);
-  return { handle: u.user.handle, name: u.user.name, token: u.token, providerId: prov.id };
+function loadAttempt() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ATTEMPT_KEY) || "null");
+    if (raw?.v === 1 && typeof raw.id === "string") return raw;
+  } catch {}
+  const rnd = globalThis.crypto?.randomUUID ? crypto.randomUUID().replaceAll("-", "") : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+  return newCreateAttempt(`dz.${rnd}`);
+}
+
+function saveAttempt(attempt) {
+  try { localStorage.setItem(ATTEMPT_KEY, JSON.stringify(attempt)); } catch {}
+}
+
+function clearAttempt() {
+  try { localStorage.removeItem(ATTEMPT_KEY); } catch {}
+}
+
+/** «Empezar de nuevo»: otra tienda es otra intención, pero la cuenta ya creada se conserva. */
+function restartAttempt() {
+  const prev = loadAttempt();
+  clearAttempt();
+  if (prev.account) { const next = loadAttempt(); next.account = prev.account; saveAttempt(next); }
 }
 
 function handoff(draft, siteId, slug, account) {
   try { localStorage.removeItem(PROGRESS_KEY); } catch {}
+  clearAttempt();
   try {
     const prev = JSON.parse(localStorage.getItem(STUDIO_STORE_KEY) || "{}") || {};
     localStorage.setItem(STUDIO_STORE_KEY, JSON.stringify({
@@ -259,20 +282,26 @@ async function createMyPage() {
   try {
     const draft = state.proposal.draft;
     const style = state.proposal.style || STYLE_OPTIONS[0];
-    let siteId = null;
-    let slug = null;
-    const account = state.config?.dev_signup ? readStudioAccount() || await createAccount(draft.name) : null;
-    if (account) {
-      slug = slugifyStoreName(draft.name, Math.random().toString(36).slice(2, 6));
-      const created = await api("POST", "/v1/sites", { provider_id: account.providerId, slug, ...buildSpec(draft, style) }, account.token);
-      siteId = created.id;
-      slug = created.slug || slug;
-      const products = serverProducts(draft.products);
-      if (products.length) await api("POST", `/v1/sites/${siteId}/products`, { products }, account.token);
+    // Alta idempotente (B1): un reintento retoma el mismo intento, nunca crea otra tienda.
+    const { siteId, slug, account } = await runCreateAttempt(loadAttempt(), {
+      api,
+      save: saveAttempt,
+      // Igual que antes: sin dev_signup el wizard no toca el servidor (borrador local).
+      existingAccount: state.config?.dev_signup ? readStudioAccount() : null,
+      signup: !!state.config?.dev_signup,
+      createUser: async () => {
+        const suffix = Math.random().toString(36).slice(2, 7);
+        const u = await api("POST", "/v1/users", { handle: `comerciante_${suffix}`, name: draft.name || "Mi Negocio" }, null);
+        return { handle: u.user.handle, name: u.user.name, token: u.token };
+      },
+      provider: { display_name: draft.name || "Mi Negocio", kind: "HUMAN", capabilities: ["commerce"] },
+      makeSlug: () => slugifyStoreName(draft.name, Math.random().toString(36).slice(2, 6)),
+      spec: buildSpec(draft, style),
+      products: serverProducts(draft.products),
       // El aviso de entrega (p.ej. «Recoge en… o te lo llevamos») y el tamaño de botón
       // viajan al documento del sitio, igual que cuando el Modo Fácil sincroniza.
-      try {
-        const doc = await api("GET", `/v1/sites/${siteId}/document`, undefined, account.token);
+      patch: async (siteId, token) => {
+        const doc = await api("GET", `/v1/sites/${siteId}/document`, undefined, token);
         const btn = BUTTON_SIZE_OPTIONS[draft.buttonSize] || BUTTON_SIZE_OPTIONS.md;
         const ops = [
           {
@@ -282,9 +311,9 @@ async function createMyPage() {
         ];
         const banner = String(draft.promoBanner || "").trim();
         if (banner) ops.push({ op: "node.set_text", node_id: "hero_main", field: "eyebrow", value: banner.slice(0, 120) });
-        await api("POST", `/v1/sites/${siteId}/document/patch`, { expected_revision: doc.revision, ops }, account.token);
-      } catch {}
-    }
+        await api("POST", `/v1/sites/${siteId}/document/patch`, { expected_revision: doc.revision, ops }, token);
+      },
+    });
     handoff(draft, siteId, slug, account);
   } catch (err) {
     state.creating = false;
