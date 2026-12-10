@@ -102,6 +102,51 @@ const appPath = (p) => { const v = String(p || ""); return /^\/[^/\\]/.test(v) &
 const openAppPath = (p, fallback) => { const safe = appPath(p); if (safe) window.open(safe, "_blank", "noopener"); else toast(fallback || "Ese enlace todavía no existe", "error"); };
 const previewToast = (v) => toast(v.reused ? `Sin cambios desde la versión ${v.n}: abrí su vista previa en otra pestaña` : `Versión ${v.n} lista: se abrió la vista previa en otra pestaña`);
 
+// ---------- Hackatón §4+§8: notificaciones persistentes y sonidos oficiales ----------
+// Sonidos oficiales (assets del repo; los originales viven en FRONTED/…/AUDIOS del propietario).
+const SOUNDS = { request: "/ISyMarket_01_Vitrina.mp3", sale: "/ISyMarket_02_Alcancia.mp3", notConcluded: "/ISyMarket_05_Retro_original.mp3" };
+// Intervalo de repetición configurable (s) — clamped 5..300; por omisión 20 s.
+const REMIND_MS = (() => { const s = Number(localStorage.getItem("ism_remind_s")); return Number.isFinite(s) && s >= 5 && s <= 300 ? s * 1000 : 20000; })();
+const notify = { siteId: null, timer: 0, lastRing: 0, playing: false, unlocked: false, seen: loadSeen(), bell: null, baseTitle: document.title };
+function loadSeen() { try { return new Set(JSON.parse(localStorage.getItem("ism_sounds_seen") || "[]")); } catch { return new Set(); } }
+function saveSeen() { try { localStorage.setItem("ism_sounds_seen", JSON.stringify([...notify.seen].slice(-500))); } catch {} }
+// Autoplay: el navegador exige un gesto del usuario antes de dejar sonar audio. El primer toque
+// de la sesión lo desbloquea; hasta entonces la notificación es visual (limitación documentada).
+document.addEventListener("pointerdown", () => { notify.unlocked = true; }, { once: true, capture: true });
+function playSound(key) {
+  if (!notify.unlocked || notify.playing) return;          // sin solapamiento: un sonido a la vez
+  try { const a = new Audio(SOUNDS[key]); notify.playing = true; a.onended = a.onerror = () => { notify.playing = false; }; a.play().catch(() => { notify.playing = false; }); } catch { notify.playing = false; }
+}
+function paintBell(res) {
+  const n = res.pending_requests ?? 0;
+  document.title = n ? `(${n}) ¡Te están tocando! — ${notify.baseTitle}` : notify.baseTitle;
+  if (!notify.bell) return;
+  fill(notify.bell,
+    n ? h("button", { class: "bell ringing", "aria-label": `${n} solicitudes esperando respuesta`, onclick: run(async () => { for (const x of res.notifications.filter((x) => !x.read_at)) await api("POST", `/v1/sites/${notify.siteId}/notifications/${x.id}/read`).catch(() => {}); toast(n > 1 ? `${n} clientes esperando tu respuesta` : "Un cliente está esperando tu respuesta"); pollNow(); }) }, icon("bell"), h("b", {}, String(n)))
+      : h("span", { class: "bell quiet", "aria-label": "Sin solicitudes pendientes" }, icon("bell")),
+    h("ul", { class: "bell-list" }, res.notifications.slice(0, 8).map((x) =>
+      h("li", { class: "bell-item " + (x.status === "PENDING" && x.kind === "ORDER_REQUEST" ? "hot" : "") },
+        h("b", {}, x.title), h("span", { class: "meta" }, when(x.created_at)), x.read_at ? null : h("span", { class: "dot" })))));
+}
+async function pollNow() {
+  if (!notify.siteId) return;
+  let res; try { res = await api("GET", `/v1/sites/${notify.siteId}/notifications`); } catch { return; }
+  const now = Date.now();
+  for (const x of res.notifications) {
+    if (x.kind === "SALE_CONFIRMED" && !notify.seen.has(x.id)) { notify.seen.add(x.id); saveSeen(); playSound("sale"); }      // 02: exactly-once por venta
+    if (x.kind === "NOT_CONCLUDED" && !notify.seen.has(x.id)) { notify.seen.add(x.id); saveSeen(); if ((res.pending_requests ?? 0) === 0) playSound("notConcluded"); } // 05: sólo si ya no puede completarse
+  }
+  if ((res.pending_requests ?? 0) > 0 && now - notify.lastRing >= REMIND_MS) { notify.lastRing = now; playSound("request"); } // 01: repite mientras espere
+  paintBell(res);
+}
+/** Activa la campana de un sitio. clear al salir de la vista (route cleanup). */
+function startSiteNotifier(siteId, bellHost) {
+  notify.siteId = siteId;
+  notify.bell = bellHost ?? null;
+  if (!notify.timer) { notify.timer = setInterval(pollNow, 10_000); pollNow(); }
+}
+function stopSiteNotifier() { notify.siteId = null; notify.bell = null; document.title = notify.baseTitle; }
+
 // ---------- accounts ----------
 function renderAccounts() {
   const sel = $("#account"); fill(sel);
@@ -872,7 +917,11 @@ function dashboard(sites) {
       h("p", {}, state(site.status), " ", h("span", { class: "dash-slug meta" }, "/" + site.slug))),
     h("div", { class: "dash-actions" },
       switcher,
+      h("div", { class: "notify-bell", "aria-live": "polite" }),
       h("button", { class: "primary", onclick: () => route("site", site.id) }, icon("pen", "sm"), "Abrir editor")));
+  const bellHost = head.querySelector(".notify-bell");
+  startSiteNotifier(site.id, bellHost);
+  cleanup.push(stopSiteNotifier);
   page(head, h("div", { class: "dash-range-row" }, h("span", { class: "eyebrow" }, "Periodo"), rangeBar),
     numbersHost,
     h("div", { class: "dash-body" }, h("div", { class: "dash-col" }), h("div", { class: "dash-col" })));
@@ -951,10 +1000,13 @@ async function site(id, opts = {}) {
     h("div", { class: stage === 1 ? "now" : "" }, h("span", { class: "k" }, "Vista previa"), h("b", {}, newest ? `Versión ${newest.n}` : "Ninguna"), h("span", {}, pending ? "lista para revisar" : newest ? rel(newest.created_at) : "genera la primera")),
     h("div", { class: stage === 2 ? "now" : "" }, h("span", { class: "k" }, "En línea"), h("b", {}, s.published_version ? `Versión ${s.published_version}` : "Nada publicado"), h("span", {}, s.published_version ? "lo que ven tus clientes" : "tú decides cuándo")));
   const vit = vitrina(s.products, accent);
+  const bellWrap = h("div", { class: "notify-bell", "aria-live": "polite" });
+  startSiteNotifier(id, bellWrap);
+  cleanup.push(stopSiteNotifier);
   const hero = h("section", { class: "site-hero" },
     h("div", { class: "id" },
       h("button", { class: "back", onclick: () => route("business") }, icon("back"), "Mi negocio"),
-      h("div", { class: "row" }, state(s.status), h("span", { class: "meta" }, "/" + s.slug)),
+      h("div", { class: "row" }, state(s.status), h("span", { class: "meta" }, "/" + s.slug), bellWrap),
       h("h1", {}, s.spec.name),
       s.spec.tagline ? h("p", { class: "tagline" }, s.spec.tagline) : h("p", { class: "tagline meta" }, "Sin frase todavía: agrégala en «Textos y estilo»."),
       flow,
@@ -1473,10 +1525,51 @@ function tillTab(ctx) {
   };
   paint();
   const ORDER = { OPEN: "Pendiente", PAID: "Pagado", CANCELLED: "Cancelado" };
+  const NEG = { PROPOSED: "Esperando respuesta", ACCEPTED: "Tiempo aceptado", REJECTED: "Rechazado", EXPIRED: "Propuesta vencida" };
+  const FUL = { PREPARING: "En preparación", READY: "Listo para recoger", DELIVERED: "Entregado" };
+  const act = (fn) => run(async (e) => { await fn(e); route("site", id, { tab: "till" }); });
+  const PREP_QUICK = [10, 20, 30, 40, 50, 60];
+  const proposeTime = (orderId) => act(async (e) => {
+    const quick = Number(e.currentTarget.dataset.minutes ?? "");
+    const minutes = quick || Math.round(Number(e.currentTarget.closest(".order-actions")?.querySelector("input.min")?.value || 0));
+    if (!(Number.isInteger(minutes) && minutes >= 10 && minutes <= 240)) { toast("Escribe minutos entre 10 y 240 (por ejemplo 120)", "error"); return; }
+    const r = await api("POST", `/v1/orders/${orderId}/propose-time`, { prep_minutes: minutes });
+    toast(`Propusiste ${r.prep_minutes} minutos. El cliente tiene 15 para responder.`);
+  });
+  const moveFulfillment = (orderId, status) => act(async () => {
+    await api("POST", `/v1/orders/${orderId}/fulfillment`, { status });
+    toast(status === "PREPARING" ? "Pedido en preparación" : status === "READY" ? "¡Listo para recoger!" : "Pedido entregado");
+  });
+  const orderCell = (o) => {
+    if (o.status === "PAID") {
+      const f = o.fulfillment_status;
+      if (!f) return h("div", { class: "order-actions" }, h("button", { class: "quick-min", onclick: moveFulfillment(o.id, "PREPARING") }, "Empezar a preparar"));
+      if (f === "PREPARING") return h("div", { class: "order-actions" }, h("span", { class: "chip" }, FUL.PREPARING), h("button", { class: "quick-min", onclick: moveFulfillment(o.id, "READY") }, "Marcar listo"));
+      if (f === "READY") return h("div", { class: "order-actions" }, h("span", { class: "chip" }, FUL.READY), h("button", { class: "quick-min", onclick: moveFulfillment(o.id, "DELIVERED") }, "Marcar entregado"));
+      return h("span", { class: "chip ok" }, FUL.DELIVERED);
+    }
+    if (o.status === "OPEN" && o.channel === "ONLINE" && (o.negotiation_status === null || o.negotiation_status === "EXPIRED")) {
+      if (s.negotiation_required !== 1) return h("span", { class: "meta" }, "Esperando tu cobro");
+      return h("div", {},
+        h("div", { class: "order-actions" }, PREP_QUICK.map((m) => h("button", { class: "quick-min", "data-minutes": String(m), onclick: proposeTime(o.id) }, `${m} min`)),
+          h("span", { class: "order-actions", style: "display:inline-flex" }, h("input", { class: "min", type: "number", min: "10", max: "240", step: "1", inputmode: "numeric", placeholder: "120", "aria-label": "Minutos personalizados" }), h("button", { class: "quick-min", onclick: proposeTime(o.id) }, "Enviar"))),
+        h("span", { class: "meta" }, o.negotiation_status === "EXPIRED" ? "La propuesta venció: propone de nuevo" : "Nueva solicitud: propón el tiempo"));
+    }
+    if (o.status === "OPEN" && o.channel === "ONLINE" && o.negotiation_status) {
+      const label = `${NEG[o.negotiation_status] ?? o.negotiation_status}${o.prep_minutes ? ` · ${o.prep_minutes} min` : ""}`;
+      return h("span", { class: "chip " + (o.negotiation_status === "ACCEPTED" ? "ok" : o.negotiation_status === "PROPOSED" ? "" : "warn") }, label);
+    }
+    return h("span", { class: "meta" }, o.channel === "POS" ? "Mostrador" : "");
+  };
+  const negToggle = h("input", { type: "checkbox", checked: s.negotiation_required === 1, onchange: run(async (e) => {
+    await api("POST", `/v1/sites/${id}/negotiation`, { negotiation_required: e.target.checked });
+    toast(e.target.checked ? "Acordar tiempo activado: los pedidos en línea se cobran sólo cuando el cliente acepta el tiempo" : "Negociación apagada: los pedidos en línea se cobran como antes");
+    route("site", id, { tab: "till" });
+  }) });
   const ordersView = orders.length
     ? h("div", { class: "table-wrap" }, h("table", { class: "orders" },
-        h("thead", {}, h("tr", {}, h("th", {}, "Cuándo"), h("th", {}, "Canal"), h("th", {}, "Concepto"), h("th", {}, "Estado"), h("th", { style: "text-align:right" }, "Total"))),
-        h("tbody", {}, orders.map((o) => h("tr", {}, h("td", {}, when(o.created_at)), h("td", {}, o.channel === "POS" ? "Mostrador" : "En línea"), h("td", {}, o.concept), h("td", {}, h("span", { class: "chip " + (TONE[o.status] || "") }, ORDER[o.status] || o.status)), h("td", { class: "num" }, money(o.total_cents)))))))
+        h("thead", {}, h("tr", {}, h("th", {}, "Cuándo"), h("th", {}, "Canal"), h("th", {}, "Concepto"), h("th", {}, "Estado"), h("th", {}, "Tiempo / preparación"), h("th", { style: "text-align:right" }, "Total"))),
+        h("tbody", {}, orders.map((o) => h("tr", {}, h("td", {}, when(o.created_at)), h("td", {}, o.channel === "POS" ? "Mostrador" : "En línea"), h("td", {}, o.concept), h("td", {}, h("span", { class: "chip " + (TONE[o.status] || "") }, ORDER[o.status] || o.status)), h("td", {}, orderCell(o)), h("td", { class: "num" }, money(o.total_cents)))))))
     : h("div", { class: "empty" }, h("b", {}, "Sin pedidos todavía"), h("span", {}, "Aquí aparecen los cobros de mostrador y los pedidos de tu página."));
   return h("section", {},
     h("div", { class: "section-head" }, h("div", {}, h("h2", {}, "Caja"), h("p", {}, "Cobra en el mostrador con CoDi. El dinero va directo a la cuenta del negocio; un cobro sólo cuenta como pagado cuando pey lo confirma."))),
@@ -1488,7 +1581,10 @@ function tillTab(ctx) {
       h("div", {}, h("div", { class: "ticket" }, h("div", { class: "eyebrow" }, "Ticket"), lines, total,
       h("div", { class: "pay-methods" },
           (() => { const qrButton = h("button", { class: "primary", disabled: off, onclick: charge("QR") }, icon("qr"), "Cobrar con QR CoDi"); const pn = h("button", { disabled: off, onclick: charge("PN"), style: "white-space:nowrap" }, icon("phone"), "Enviar al celular"); const link = h("button", { class: "ghost", disabled: off, onclick: charge("LINK") }, icon("card"), "Link de pago con tarjeta"); chargeButtons.push(qrButton, pn, link); return [qrButton, h("div", { class: "row", style: "flex-wrap:nowrap" }, phone, pn), link]; })()), sale))),
-    h("h2", {}, "Pedidos"), ordersView);
+    h("h2", {}, "Pedidos"),
+    h("label", { class: "neg-toggle", style: "display:flex;gap:8px;align-items:center;margin:0 0 8px" }, negToggle,
+      h("span", {}, "Acordar tiempo de preparación antes de cobrar (pedidos en línea)")),
+    ordersView);
 }
 
 // ---- operational ledger & licensed assets (M1-M4)

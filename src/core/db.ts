@@ -577,6 +577,24 @@ CREATE TABLE IF NOT EXISTS order_fulfillment (
   set_by     TEXT NOT NULL,                 -- merchant user id
   updated_at TEXT NOT NULL
 );
+-- ---- Hackatón: notificaciones persistentes del comerciante (brief V2 §4 y §8).
+-- «¡Te están tocando!» nace con cada solicitud ONLINE y sólo se responde cuando el
+-- comerciante RESPONDE EFECTIVAMENTE (propone tiempo) o la solicitud muere (rechazo,
+-- cancelación, expiración del pedido, pago confirmado). Abrir/ver NO la resuelve.
+-- SALE_CONFIRMED / NOT_CONCLUDED son los eventos sonoros one-shot (alcancía / retro).
+CREATE TABLE IF NOT EXISTS site_notifications (
+  id          TEXT PRIMARY KEY,
+  site_id     TEXT NOT NULL REFERENCES sites(id),
+  order_id    TEXT NOT NULL REFERENCES orders(id),
+  kind        TEXT NOT NULL CHECK (kind IN ('ORDER_REQUEST','SALE_CONFIRMED','NOT_CONCLUDED')),
+  status      TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','RESOLVED')),
+  title       TEXT NOT NULL,
+  body        TEXT NOT NULL DEFAULT '',
+  created_at  TEXT NOT NULL,
+  resolved_at TEXT,
+  read_at     TEXT,
+  UNIQUE (order_id, kind)
+);
 CREATE TABLE IF NOT EXISTS order_payments (
   id                 TEXT PRIMARY KEY,
   order_id           TEXT NOT NULL REFERENCES orders(id),

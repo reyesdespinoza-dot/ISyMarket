@@ -7,6 +7,7 @@ import { mxnToCents, PeyError, type PeyClient, type PeyTransaction } from "../pa
 import type { PaymentsConfig } from "../payments/payments";
 import { resolvePayoutEligibility } from "../payments/payout_policy";
 import { publishedSnapshot } from "./sites";
+import { pushSiteNotificationInTx, resolveSiteNotificationInTx } from "./notifications";
 import type { ProductVariantGroup, ShippingSpec } from "./sitegen";
 import {
   commitOnlineOrderInventoryInTx,
@@ -95,6 +96,7 @@ function publicView(db: DB, o: Record<string, any>) {
     reservation_expires_at: o.reservation_expires_at ?? null,
     status: o.status,
     negotiation: negotiationSnapshot(db, o.id),
+    negotiation_required: o.channel === "ONLINE" ? siteNegotiationRequired(db, o.site_id) : false,
     fulfillment: (db.query("SELECT status FROM order_fulfillment WHERE order_id = ?").get(o.id) as { status: string } | null)?.status ?? null,
     created_at: o.created_at,
     payment: pay ? { ...pay, live: pay.live === 1, settlement: tx } : null,
@@ -326,6 +328,9 @@ export function createOnlineOrder(db: DB, slug: string, body: Record<string, unk
     ).run(id, s.id, snap.versionId, JSON.stringify(items), subtotal, taxCents, shipping_cents, JSON.stringify(delivery), total, `${snap.spec.name}`.slice(0, 30), cleanNote(body.note), sha256Hex("isymarket-order:" + token), reservationExpiresAt, now, now);
     const costInfo = reserveOnlineOrderInventoryInTx(db, s.id, id, items, reservationExpiresAt, "public");
     db.query("UPDATE orders SET inventory_costs = ? WHERE id = ?").run(JSON.stringify(costInfo), id);
+    // Hackatón §4: «¡Te están tocando!» nace con la solicitud; sólo una respuesta
+    // efectiva del comerciante (o la muerte de la solicitud) la resuelve.
+    pushSiteNotificationInTx(db, s.id, id, "ORDER_REQUEST");
     appendEvent(db, {
       actor: "public",
       type: "order.created",
@@ -471,6 +476,9 @@ function expireOnlineOrderIfDueInTx(db: DB, orderId: string, now: string): boole
     entityId: orderId,
     data: { reservation_expires_at: o.reservation_expires_at },
   });
+  // §4: la solicitud expiró — la campana deja de sonar. Sin sonido 05: la retención
+  // vencida no es un rechazo, y el comprador puede volver a mandar su solicitud.
+  resolveSiteNotificationInTx(db, orderId, "ORDER_REQUEST");
   return true;
 }
 
@@ -744,6 +752,12 @@ function applyOrderTransaction(db: DB, orderPaymentId: string, evidence: OrderTr
   }
   recordOrderPaymentInTx(db, ord.site_id, ord.provider_id, cur.order_id, transactionId, paidCents, cur.live === 1, "pey");
   appendEvent(db, { actor: "pey", type: "order.paid", entity: "order", entityId: cur.order_id, data: { order_payment_id: orderPaymentId, transaction_id: transactionId, amount_cents: paidCents, paid_total_cents: newPaidCents, outstanding_after_cents: Math.max(0, ord.total_cents - newPaidCents), payment_method: tx.paymentMethod ?? "CODI", live: cur.live === 1 } });
+  // §8: «¡Cayó la lana!» UNA sola vez por venta confirmada — digital o presencial (POS).
+  // La fila es idempotente (UNIQUE order_id+kind): reintentos del webhook no duplican sonido.
+  if (newPaidCents >= ord.total_cents) {
+    resolveSiteNotificationInTx(db, cur.order_id, "ORDER_REQUEST");
+    pushSiteNotificationInTx(db, ord.site_id, cur.order_id, "SALE_CONFIRMED");
+  }
   return "CONFIRMED";
 }
 
@@ -868,6 +882,8 @@ export function cancelOrder(db: DB, p: Principal, orderId: string) {
     releaseOrderInventoryInTx(db, o.site_id, orderId, p.userId);
     reverseOrderEntriesInTx(db, o.site_id, siteRow.provider_id, orderId, p.userId);
     appendEvent(db, { actor: p.userId, type: "order.cancelled", entity: "order", entityId: orderId });
+    // §4: la solicitud murió — la campana deja de sonar aunque nadie la abriera.
+    resolveSiteNotificationInTx(db, orderId, "ORDER_REQUEST");
     return getOrder(db, orderId, { principal: p });
   }).immediate();
 }
@@ -909,6 +925,8 @@ export function proposeOrderTime(db: DB, p: Principal, orderId: string, body: Re
       extendOnlineOrderReservationInTx(db, orderId, hold);
     }
     appendEvent(db, { actor: p.userId, type: "order.time_proposed", entity: "order", entityId: orderId, data: { prep_minutes: minutes, expires_at: expires } });
+    // §4: el comerciante RESPONDIÓ efectivamente — la campana y el sonido se detienen.
+    resolveSiteNotificationInTx(db, orderId, "ORDER_REQUEST");
     return { order_id: orderId, ...negotiationSnapshot(db, orderId)! };
   }).immediate();
 }
@@ -952,6 +970,9 @@ export function answerOrderProposal(db: DB, orderId: string, who: { token?: stri
     releaseOrderInventoryInTx(db, o.site_id, orderId, "buyer");
     reverseOrderEntriesInTx(db, o.site_id, siteRow.provider_id, orderId, "buyer");
     appendEvent(db, { actor: "buyer", type: "order.time_rejected", entity: "order", entityId: orderId, data: { not_concluded: true } });
+    // §8: operación no concretada (05) — sin dinero, sonando UNA sola vez.
+    resolveSiteNotificationInTx(db, orderId, "ORDER_REQUEST");
+    pushSiteNotificationInTx(db, o.site_id, orderId, "NOT_CONCLUDED");
     return getOrder(db, orderId, who);
   }).immediate();
 }

@@ -462,6 +462,15 @@ function payBlockerCopy(blocker) {
       detail: "El negocio aún no registró su cuenta bancaria (CLABE) en ISyMarket. Puedes pagar en el mostrador o pedirle al negocio que la registre.",
     };
   }
+  if (blocker?.code === "NEGOTIATION_REQUIRED") {
+    return {
+      title: "Primero acuerda el tiempo de preparación.",
+      detail: "Esta tienda cobra sólo cuando tú aceptas el tiempo que te proponga. Espera su propuesta aquí: nadie cobra nada antes.",
+    };
+  }
+  if (blocker?.code === "PROPOSAL_EXPIRED") {
+    return { title: "La propuesta de tiempo venció.", detail: "Pídele al negocio que te proponga de nuevo el tiempo de preparación." };
+  }
   return { title: "No se pudo iniciar el pago.", detail: "Vuelve a intentarlo en un momento o paga en el mostrador." };
 }
 
@@ -571,8 +580,25 @@ async function orderPage(id) {
     parts.push(h("div", { class: "receipt-actions" }, dlPng, shareWa, dlJson));
   } else if (o.status === "OPEN") {
     const p = o.payment, open = p && ["REQUESTED", "AWAITING_BANK", "UNKNOWN", "CREATING"].includes(p.status);
+    // Hackatón §6: acuerdo de tiempo ANTES del pago. PROPOSED -> el cliente responde aquí;
+    // requerida sin propuesta -> espera a que el negocio mande su tiempo. Aceptar NO es pagar.
+    const neg = o.negotiation;
+    const answer = (accept) => safe(async (e) => { setBusy(e.currentTarget, true); try { await api("POST", `/v1/orders/${encodeURIComponent(id)}/answer`, { accept }, id); await orderPage(id); } finally { setBusy(e.currentTarget, false); } });
+    if (neg && neg.status === "PROPOSED") {
+      parts.push(h("div", { class: "notice notice-info" }, icon("clock"), h("div", {}, h("b", {}, `El negocio dice: «listo en ${neg.prep_minutes} minutos».`), " ¿Te esperas? Aceptar no cobra nada: el pago lo autorizas tú después, si quieres.")));
+      parts.push(h("div", { class: "pay-choices" },
+        h("button", { type: "button", class: "choice choice-on", onclick: answer(true) }, icon("check"), h("span", { class: "choice-text" }, h("span", { class: "choice-title" }, `Sí, me espero ${neg.prep_minutes} minutos`), h("span", { class: "choice-desc" }, "Después eliges cómo pagar"))),
+        h("button", { type: "button", class: "choice", onclick: answer(false) }, icon("x"), h("span", { class: "choice-text" }, h("span", { class: "choice-title" }, "No, gracias"), h("span", { class: "choice-desc" }, "El pedido se cancela y nadie paga nada")))));
+    } else if (neg && neg.status === "EXPIRED") {
+      parts.push(h("div", { class: "notice notice-warn" }, icon("clock"), h("div", {}, h("b", {}, "La propuesta de tiempo venció."), " Pídele al negocio que te proponga de nuevo el tiempo; sin propuesta aceptada no hay cobro.")));
+    } else if (o.negotiation_required && (!neg || neg.status !== "ACCEPTED") && !open) {
+      parts.push(h("div", { class: "notice notice-info" }, icon("clock"), h("div", {}, h("b", {}, "Pide. Acuerda. Paga. Recoge."), " El negocio te va a proponer el tiempo de preparación de tu pedido. Cuando lo mande, aparece aquí para que aceptes o rechaces. Nadie cobra nada antes de que tú aceptes.")));
+    }
     if (!open) {
-      if (payBlocker) {
+      // Con propuesta viva esperando respuesta no se ofrecen formas de pago: aceptar es el único paso.
+      if (neg && neg.status === "PROPOSED") {
+        // sólo la carta de aceptar/rechazar ya pintada arriba
+      } else if (payBlocker) {
         const copy = payBlockerCopy(payBlocker);
         parts.push(h("div", { class: "notice notice-warn" }, icon("alert"), h("div", {}, h("b", {}, copy.title), " ", copy.detail)));
         parts.push(h("div", { class: "pay-choices" }, h("button", { type: "button", class: "choice choice-retry", onclick: () => { payBlocker = null; orderPage(id).catch((err) => toast(err?.message || "No se pudo recargar el pedido.", true)); } }, h("span", { class: "choice-text" }, h("span", { class: "choice-title" }, "Intentar de nuevo"), h("span", { class: "choice-desc" }, "Volver a cargar las formas de pago")))));

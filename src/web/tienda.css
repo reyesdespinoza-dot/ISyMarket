@@ -201,3 +201,5 @@ body.shop button:disabled:not([aria-busy="true"]):hover { border-color: var(--li
   body.shop { padding: 0 var(--s-5); }
   .shop-head { padding-top: var(--s-6); }
 }
+/* Hackatón §6: icono reloj para la carta de tiempo propuesto */
+.i-clock { --m: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z%22/%3E%3C/svg%3E"); }

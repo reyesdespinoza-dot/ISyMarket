@@ -25,6 +25,7 @@ import { proposeSite, type SiteDraftModel } from "../commerce/assistant";
 import { availableBackends, cancelSession, getSession, listSessions, startSession, type WorkbenchConfig } from "../agents/workbench";
 import { createAiGenerationGrant, revokeAiGenerationGrant } from "../commerce/ai_generation";
 import { answerOrderProposal, cancelOrder, createOnlineOrder, createPosOrder, getOrder, listSiteOrders, orderReceipt, payOrder, proposeOrderTime, quoteOnlineOrder, refreshOrder, setOrderFulfillment } from "../commerce/orders";
+import { listSiteNotifications, markSiteNotificationRead } from "../commerce/notifications";
 import { createCustomer, getCustomer, listCustomers } from "../commerce/clientela";
 import { decideInventoryProposal, getInventoryProposal, listInventoryProposals, proposeInventoryAdjustment, verifyInventoryReceipt } from "../commerce/inventory_approval";
 import { adjustInventory, commitCsvImport, getMerchantOffer, listMerchantOffers, previewCsvImport, upsertGlobalProduct, upsertMerchantOffer } from "../commerce/catalog_engine";
@@ -206,6 +207,9 @@ r("GET", "/v1/sites/:id", ({ db, principal, params }) => getSite(db, principal()
 r("POST", "/v1/sites/:id/spec", ({ db, principal, params, body }) => updateSite(db, principal(), params[0]!, body), true, true);
 // Hackatón §6: opt-in por tienda — pedidos online sólo se cobran tras aceptar el tiempo.
 r("POST", "/v1/sites/:id/negotiation", ({ db, principal, params, body }) => setSiteNegotiation(db, principal(), params[0]!, body), true, true);
+// Hackatón §4: notificaciones persistentes «¡Te están tocando!» — listar NO responde nada.
+r("GET", "/v1/sites/:id/notifications", ({ db, principal, params }) => listSiteNotifications(db, principal(), params[0]!));
+r("POST", "/v1/sites/:id/notifications/:id/read", ({ db, principal, params }) => markSiteNotificationRead(db, principal(), params[0]!, params[1]!));
 r("POST", "/v1/sites/:id/products", ({ db, principal, params, body }) => setProducts(db, principal(), params[0]!, body), true, true);
 r("GET", "/v1/sites/:id/media", ({ db, principal, params }) => ({ media: listSiteMedia(db, principal(), params[0]!) }));
 // ---- Template Library v1 & Visual Document Engine
