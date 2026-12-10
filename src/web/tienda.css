@@ -133,6 +133,9 @@ body.shop button:disabled:not([aria-busy="true"]):hover { border-color: var(--li
 .qr-frame img.qr { box-sizing: border-box; display: block; width: 100%; height: 100%; margin: 0; padding: var(--s-3); border: 1px solid var(--line-strong); border-radius: var(--r-md); background: #fff; object-fit: contain; }
 .qr-expiry { margin: 0; font-size: var(--t-sm); font-weight: 600; color: var(--ink-2); font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; min-height: 1.5em; line-height: 1.5; }
 .qr-state { margin: 0; font-size: var(--t-sm); color: var(--ink-2); max-width: 66ch; }
+.qr-steps { margin: var(--s-1) 0 0; padding: 0; list-style: none; counter-reset: qr; display: grid; gap: 6px; text-align: left; font-size: var(--t-sm); color: var(--ink); }
+.qr-steps li { counter-increment: qr; display: grid; grid-template-columns: 24px 1fr; align-items: center; gap: 10px; }
+.qr-steps li::before { content: counter(qr); display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--acc, #0d5c50); color: #fff; font-weight: 700; font-size: 12px; font-variant-numeric: tabular-nums; }
 .qr-where { justify-self: center; margin: var(--s-3) 0 0; font-size: var(--t-sm); color: var(--ink-2); max-width: 56ch; text-align: left; text-wrap: pretty; }
 
 /* ---------- order status */
@@ -201,3 +204,23 @@ body.shop button:disabled:not([aria-busy="true"]):hover { border-color: var(--li
   body.shop { padding: 0 var(--s-5); }
   .shop-head { padding-top: var(--s-6); }
 }
+/* Hackatón §6: icono reloj para la carta de tiempo propuesto */
+.i-clock { --m: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z%22/%3E%3C/svg%3E"); }
+
+/* ---- Hackatón §10 «¿Para el chesco?» ---- */
+.chesco { border: 1px solid rgba(0,0,0,.12); border-radius: 12px; padding: 10px 14px; margin: 0 0 12px; display: grid; gap: 8px; }
+.chesco legend { font-weight: 700; padding: 0 6px; }
+.chesco .tip-opt { display: flex; align-items: center; gap: 10px; font-size: 15px; cursor: pointer; }
+.chesco .tip-opt input { accent-color: var(--acc, #0d5c50); width: 18px; height: 18px; }
+.chesco .tip-how { display: grid; gap: 4px; padding-left: 28px; }
+.chesco .tip-how label { font-size: 13px; color: var(--mute, #6d716b); }
+.tip-affix { position: relative; display: flex; align-items: center; }
+.tip-affix .tip-amount { width: 140px; padding: 8px 46px 8px 12px; font: inherit; text-align: right; border: 1px solid rgba(0,0,0,.18); border-radius: 8px; }
+.tip-affix .tip-amount::placeholder { color: rgba(0,0,0,.28); } /* translúcido */
+.tip-affix .tip-amount[aria-invalid="true"] { border-color: var(--danger, #b3261e); }
+.tip-affix .tip-mxn { position: absolute; right: 12px; color: var(--mute, #6d716b); pointer-events: none; font-size: 14px; }
+
+/* ---- Hackatón §9 «De vecinito» ---- */
+.vecinito-box { border: 1px dashed rgba(0,0,0,.2); border-radius: 12px; padding: 10px 14px; margin: 0 0 12px; display: grid; gap: 6px; }
+.badge-vecinito { justify-self: start; background: var(--acc, #0d5c50); color: #fff; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 3px 10px; }
+

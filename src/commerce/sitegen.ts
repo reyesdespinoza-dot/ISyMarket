@@ -297,7 +297,7 @@ export function buildAppFiles(slug: string, spec: SiteSpec, products: ProductRow
   if (spec.contact.email) channels.push({ kind: es("Correo"), value: spec.contact.email, href: `mailto:${spec.contact.email}` });
   files["content/contact.iesy"] = contract({
     Identity: `${appId}.contact`, Capability: "action", Representation: "contact", Anchor: "contacto", Nav: es("Contacto"),
-    Content: { eyebrow: es("Contacto"), title: es("¿Hablamos?"), subtitle: es(spec.contact.address || "Escríbenos o haz tu pedido en línea"), channels, note: es("Los pagos van directo a la cuenta del negocio. ISyMarket no guarda tu dinero.") },
+    Content: { eyebrow: es("Contacto"), title: es("¿Hablamos?"), subtitle: es(spec.contact.address || "Escríbenos o haz tu pedido en línea"), channels, note: es("Pagos con CoDi, confirmados por Pey. ISyMarket no guarda tu dinero.") },
   });
   sections.push("content/contact.iesy");
 

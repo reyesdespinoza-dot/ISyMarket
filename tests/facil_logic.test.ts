@@ -36,8 +36,8 @@ describe("Modo Fácil pure logic", () => {
     expect(parsePriceToCents("-50").ok).toBe(false);
     expect(parsePriceToCents("gratis").ok).toBe(false);
     expect(parsePriceToCents("999999").ok).toBe(false);
-    expect(formatMxn(12000)).toBe("$120");
-    expect(formatMxn(12050)).toBe("$120.50");
+    expect(formatMxn(12000)).toBe("120.00 MXN");
+    expect(formatMxn(12050)).toBe("120.50 MXN");
   });
 
   test("generateSku produces unique valid SKUs and parseVariantsLine extracts options", () => {

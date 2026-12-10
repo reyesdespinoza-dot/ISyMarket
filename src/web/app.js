@@ -2,6 +2,11 @@
 // task descriptions, bids, deliverables, product names and agent output are untrusted content.
 // Icons are CSS masks (no <svg>/<img> markup in #view), so injected markup stays detectable.
 
+// Hackatón §6 «Cobrar con CoDi»: encoder de QR (paulmillr/qr, ver licencia en qr.js).
+// Los QR presenciales codifican URLs REALES de la tienda publicada; el QR CoDi con importe
+// lo genera Pey por operación cuando el cliente paga. Ningún QR marca pagos por escaneo.
+import { encodeQR } from "./qr.js";
+
 const $ = (s) => document.querySelector(s);
 const view = $("#view");
 const store = {
@@ -27,7 +32,7 @@ function h(tag, attrs = {}, ...kids) {
 // replaceChildren() turns null/false into the text "null"/"false"; fill() drops them like h() does.
 const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter(keep).map((k) => (k instanceof Node ? k : String(k))));
 const icon = (name, cls = "") => h("span", { class: `i i-${name} ${cls}`, "aria-hidden": "true" });
-const fmtMoney = (c) => (c / 100).toLocaleString("es-MX", { style: "currency", currency: "MXN" });
+const fmtMoney = (c) => (c / 100).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " MXN";
 const money = (c) => h("span", { class: "money" }, fmtMoney(c));
 const KIND = { HUMAN: "Persona", COMPUTE: "Cómputo", AGENT: "Agente" };
 const kind = (k) => (k ? h("span", { class: "kind " + k, title: k }, KIND[k] || k) : h("span", { class: "kind" }, "Cualquiera"));
@@ -108,6 +113,51 @@ const linkUrl = (u) => safeUrl(u) || appPath(u);
 const openAppPath = (p, fallback) => { const safe = appPath(p); if (safe) window.open(safe, "_blank", "noopener"); else toast(fallback || "Ese enlace todavía no existe", "error"); };
 const previewToast = (v) => toast(v.reused ? `Sin cambios desde la versión ${v.n}: abrí su vista previa en otra pestaña` : `Versión ${v.n} lista: se abrió la vista previa en otra pestaña`);
 
+// ---------- Hackatón §4+§8: notificaciones persistentes y sonidos oficiales ----------
+// Sonidos oficiales (assets del repo; los originales viven en FRONTED/…/AUDIOS del propietario).
+const SOUNDS = { request: new URL("./ISyMarket_01_Vitrina.mp3", import.meta.url).href, sale: new URL("./ISyMarket_02_Alcancia.mp3", import.meta.url).href, notConcluded: new URL("./ISyMarket_05_Retro_original.mp3", import.meta.url).href };
+// Intervalo de repetición configurable (s) — clamped 5..300; por omisión 20 s.
+const REMIND_MS = (() => { const s = Number(localStorage.getItem("ism_remind_s")); return Number.isFinite(s) && s >= 5 && s <= 300 ? s * 1000 : 20000; })();
+const notify = { siteId: null, timer: 0, lastRing: 0, playing: false, unlocked: false, seen: loadSeen(), bell: null, baseTitle: document.title };
+function loadSeen() { try { return new Set(JSON.parse(localStorage.getItem("ism_sounds_seen") || "[]")); } catch { return new Set(); } }
+function saveSeen() { try { localStorage.setItem("ism_sounds_seen", JSON.stringify([...notify.seen].slice(-500))); } catch {} }
+// Autoplay: el navegador exige un gesto del usuario antes de dejar sonar audio. El primer toque
+// de la sesión lo desbloquea; hasta entonces la notificación es visual (limitación documentada).
+document.addEventListener("pointerdown", () => { notify.unlocked = true; }, { once: true, capture: true });
+function playSound(key) {
+  if (!notify.unlocked || notify.playing) return;          // sin solapamiento: un sonido a la vez
+  try { const a = new Audio(SOUNDS[key]); notify.playing = true; a.onended = a.onerror = () => { notify.playing = false; }; a.play().catch(() => { notify.playing = false; }); } catch { notify.playing = false; }
+}
+function paintBell(res) {
+  const n = res.pending_requests ?? 0;
+  document.title = n ? `(${n}) ¡Te están tocando! — ${notify.baseTitle}` : notify.baseTitle;
+  if (!notify.bell) return;
+  fill(notify.bell,
+    n ? h("button", { class: "bell ringing", "aria-label": `${n} solicitudes esperando respuesta`, onclick: run(async () => { for (const x of res.notifications.filter((x) => !x.read_at)) await api("POST", `/v1/sites/${notify.siteId}/notifications/${x.id}/read`).catch(() => {}); toast(n > 1 ? `${n} clientes esperando tu respuesta` : "Un cliente está esperando tu respuesta"); pollNow(); }) }, icon("bell"), h("b", {}, String(n)))
+      : h("span", { class: "bell quiet", role: "img", "aria-label": "Sin solicitudes pendientes" }, icon("bell")),
+    h("ul", { class: "bell-list" }, res.notifications.slice(0, 8).map((x) =>
+      h("li", { class: "bell-item " + (x.status === "PENDING" && x.kind === "ORDER_REQUEST" ? "hot" : "") },
+        h("b", {}, x.title), h("span", { class: "meta" }, when(x.created_at)), x.read_at ? null : h("span", { class: "dot" })))));
+}
+async function pollNow() {
+  if (!notify.siteId) return;
+  let res; try { res = await api("GET", `/v1/sites/${notify.siteId}/notifications`); } catch { return; }
+  const now = Date.now();
+  for (const x of res.notifications) {
+    if (x.kind === "SALE_CONFIRMED" && !notify.seen.has(x.id)) { notify.seen.add(x.id); saveSeen(); playSound("sale"); }      // 02: exactly-once por venta
+    if (x.kind === "NOT_CONCLUDED" && !notify.seen.has(x.id)) { notify.seen.add(x.id); saveSeen(); if ((res.pending_requests ?? 0) === 0) playSound("notConcluded"); } // 05: sólo si ya no puede completarse
+  }
+  if ((res.pending_requests ?? 0) > 0 && now - notify.lastRing >= REMIND_MS) { notify.lastRing = now; playSound("request"); } // 01: repite mientras espere
+  paintBell(res);
+}
+/** Activa la campana de un sitio. clear al salir de la vista (route cleanup). */
+function startSiteNotifier(siteId, bellHost) {
+  notify.siteId = siteId;
+  notify.bell = bellHost ?? null;
+  if (!notify.timer) { notify.timer = setInterval(pollNow, 10_000); pollNow(); }
+}
+function stopSiteNotifier() { notify.siteId = null; notify.bell = null; document.title = notify.baseTitle; }
+
 // ---------- accounts ----------
 function renderAccounts() {
   const sel = $("#account"); fill(sel);
@@ -178,7 +228,7 @@ function buildHeroOrbitalTelemetry() {
 
   return h("aside", { class: "console-card", "aria-label": "Flujo de cobro CoDi vía Pey sin custodia" },
     h("div", { class: "console-head" },
-      h("span", { class: "console-live" }, h("span", { class: "pulse-dot" }), "COBRO DIRECTO · PEY / CODI"),
+      h("span", { class: "console-live" }, h("span", { class: "pulse-dot" }), "COBRO CON PEY / CODI"),
     ),
     h("div", { class: "console-metric-row" },
       h("div", {},
@@ -187,7 +237,7 @@ function buildHeroOrbitalTelemetry() {
       ),
       h("div", { class: "console-pill-stack" },
         h("span", { class: "console-pill" }, "QR CoDi + Push"),
-        h("span", { class: "console-pill subtle" }, "Pago verificado por el banco"),
+        h("span", { class: "console-pill subtle" }, "Pago confirmado por Pey"),
       ),
     ),
     h("div", { class: "console-viz" }, svg),
@@ -395,33 +445,43 @@ function revealActiveNav() {
 }
 revealActiveNav();
 
+// Carátula: cada palabra que la gente no conoce se explica tocándola.
+// <details> = pica y se despliega; el texto siempre va por textContent (h()).
+function explainChip(label, text) {
+  return h("details", { class: "im-chip" },
+    h("summary", {}, label, h("span", { class: "chip-plus", "aria-hidden": "true" }, "¿?")),
+    h("p", {}, text));
+}
+
 async function market() {
   const [tasks, services] = await Promise.all([api("GET", "/v1/tasks"), api("GET", "/v1/services")]);
-  const heroSec = h("section", { class: "im-hero" },
+  const heroSec = h("section", { class: "im-hero im-hero-plain" },
     h("div", { class: "im-hero-copy" },
       h("div", { class: "im-badge-strip" },
-        h("span", { class: "im-pill-badge" }, h("span", { class: "b-dot" }), "CoDi vía Pey"),
-        h("span", { class: "im-pill-badge terra" }, h("span", { class: "b-dot" }), "0% custodia"),
-        h("span", { class: "im-pill-badge human" }, h("span", { class: "b-dot" }), "Studio CoDIA"),
-        h("span", { class: "im-pill-badge compute" }, h("span", { class: "b-dot" }), "Recibo verificable"),
+        explainChip("¿A dónde va el dinero?",
+          "Tu cliente paga con CoDi desde la app de su banco y Pey procesa el cobro. Hoy, los cobros reales llegan a la cuenta Pey de quien opera la tienda. ISyMarket no guarda el dinero."),
+        explainChip("¿Qué es CoDi?",
+          "CoDi es cobro por celular. Tu cliente escanea el código con la app de su banco, confirma el pago y el banco hace la transferencia: sin efectivo y sin tarjeta."),
+        explainChip("¿Qué es Pey?",
+          "Pey es la plataforma que procesa el cobro CoDi. Cuando el pago se confirma, Pey nos avisa con un mensaje firmado, y sólo entonces el pedido se marca como pagado."),
+        explainChip("Recibo verificable",
+          "Cada pago confirmado deja un comprobante que cualquiera puede verificar. Si un día hay una duda, ahí está la prueba."),
       ),
-      h("h1", {}, "Tu tienda lista hoy. Cobros CoDi directos a tu cuenta."),
+      h("h1", {}, "Tu tienda, en 3 minutos."),
       h("p", { class: "im-lead" },
-        "Digitaliza tu catálogo, inventario y pedidos en minutos con Modo Fácil o con CoDIA. Cada venta se liquida con CoDi vía Pey directo a tu cuenta: ISyMarket nunca retiene ni toca tu dinero."),
+        "Habla con CoDIA y ella la arma: ella pregunta, tú contestas, ella construye. Tu cliente paga con CoDi y tú ves el pago confirmado."),
       h("div", { class: "im-cta-row" },
-        h("a", { class: "btn primary im-btn-lg", href: "/facil" }, "Crear mi tienda (Modo Fácil)", icon("arrow")),
-        h("a", { class: "btn im-btn-lg", href: "/studio" }, "Abrir Studio con CoDIA"),
+        h("a", { class: "btn primary im-btn-lg", href: "/descubre" }, "🎙 Crear mi tienda", icon("arrow")),
       ),
       h("div", { class: "im-hero-sub-row" },
         h("button", { class: "ghost im-btn-link", onclick: () => route("business") }, "Ir a Mi negocio", icon("arrow", "sm")),
         h("div", { class: "im-trust-line" },
-          h("span", {}, "Sin código ni comisiones ocultas"),
+          h("span", {}, "Pago confirmado antes de marcarse"),
           h("span", { "aria-hidden": "true" }, "·"),
           h("span", {}, "Publicación siempre aprobada por ti"),
         ),
       ),
     ),
-    buildHeroOrbitalTelemetry(),
   );
 
   page(
@@ -464,8 +524,8 @@ async function market() {
           h("p", {}, "Nombre, estilo con fotos, productos y publicación. Sin tecnicismos, con vista previa en vivo para celular y QR listo para imprimir."),
         ),
         h("article", { class: "im-pillar" },
-          h("h3", {}, "Cobro CoDi directo vía Pey"),
-          h("p", {}, "Genera mensajes de cobro QR o push y concilia el pago cuando el banco confirma. Cero custodia de fondos en ISyMarket."),
+          h("h3", {}, "Cobro CoDi vía Pey"),
+          h("p", {}, "Genera mensajes de cobro QR o push y concilia el pago cuando Pey lo confirma. Cero custodia de fondos en ISyMarket."),
         ),
         h("article", { class: "im-pillar" },
           h("h3", {}, "CoDIA + Studio agéntico"),
@@ -518,7 +578,7 @@ async function market() {
         ),
       ),
       h("div", { class: "im-cap-cloud", "aria-label": "Capacidades incluidas" },
-        ...["QR CoDi + Push", "Importa tu catálogo (CSV)", "Caja de mostrador", "Pago verificado por el banco", "CoDIA en español", "Historial que no se reescribe", "Contenido aislado", "Aprobación humana"].map((label) =>
+        ...["QR CoDi + Push", "Importa tu catálogo (CSV)", "Caja de mostrador", "Pago confirmado por Pey", "CoDIA en español", "Historial que no se reescribe", "Contenido aislado", "Aprobación humana"].map((label) =>
           h("span", { class: "im-cap-pill" }, label)),
       ),
     ),
@@ -527,7 +587,7 @@ async function market() {
     h("section", { class: "im-dark-band im-reveal" },
       h("div", { class: "im-dark-copy" },
         h("h2", {}, "ISyMarket amplifica a Pey. Nunca lo sustituye ni retiene tu dinero."),
-        h("p", {}, "Toda tienda publicada sale de un documento que revisas antes de publicar; los derechos de tus fotos se verifican; los precios se calculan en el servidor, no en el navegador; y el cobro CoDi llega directo a la cuenta del comercio."),
+        h("p", {}, "Toda tienda publicada sale de un documento que revisas antes de publicar; los derechos de tus fotos se verifican; los precios se calculan en el servidor, no en el navegador; y un cobro sólo cuenta como pagado cuando Pey lo confirma."),
         h("div", { class: "im-dark-actions" },
           h("a", { class: "btn im-btn-signal", href: "/facil" }, "Probar Modo Fácil ahora", icon("arrow", "sm")),
           h("button", { class: "btn im-btn-dark-ghost", onclick: () => route("publish") }, "Publicar un encargo"),
@@ -537,7 +597,7 @@ async function market() {
         ),
       ),
       h("div", { class: "im-dark-stats" },
-        h("div", { class: "dark-stat" }, buildOdometer("0%"), h("span", {}, "Custodia de fondos: cobro directo por CoDi vía Pey")),
+        h("div", { class: "dark-stat" }, buildOdometer("0%"), h("span", {}, "Custodia de fondos: ISyMarket no retiene el dinero")),
         h("div", { class: "dark-stat" }, buildOdometer("4 pasos"), h("span", {}, "De cero a tienda publicada con QR en Modo Fácil")),
         h("div", { class: "dark-stat" }, buildOdometer("100%"), h("span", {}, "Aprobación humana explícita antes de publicar o cobrar")),
         h("div", { class: "dark-stat" }, h("strong", {}, "Verificable"), h("span", {}, "Cada versión, recibo y movimiento queda en un historial que no se puede reescribir")),
@@ -578,7 +638,7 @@ async function market() {
       h("h2", {}, "Lleva tu negocio a internet hoy, sin perder el control."),
       h("p", {}, "Arma tu tienda paso a paso en Modo Fácil o diseña junto a CoDIA en Studio."),
       h("div", { class: "im-cta-row center" },
-        h("a", { class: "btn primary im-btn-lg", href: "/facil" }, "Crear mi tienda gratis", icon("arrow")),
+        h("a", { class: "btn primary im-btn-lg", href: "/descubre" }, "¿Y si armamos tu tienda?", icon("arrow")),
         h("a", { class: "btn im-btn-lg", href: "/studio" }, "Explorar Studio IA"),
       ),
     ),
@@ -587,7 +647,9 @@ async function market() {
       h("div", { class: "im-footer-note" }, "ISyMarket es un proyecto independiente; no tiene afiliación oficial con Pey ni con Banxico y no custodia fondos."),
     ),
   );
-  mountMagneticField();
+  // El campo magnético («confeti» de guiones siguiendo el cursor) se retira de la
+  // portada: el focus es la tarea, no el adorno. mountMagneticField() se conserva
+  // sin uso por si el dueño decide revivirla en otra pantalla (pedir «sí, bórrala» para eliminarla).
   cleanup.push(() => { activeFieldCleanup?.(); activeFieldCleanup = null; document.getElementById("im-bg-field")?.remove(); });
   attachScrollReveals(document.getElementById("view"));
 }
@@ -606,7 +668,7 @@ function publish() {
     h("label", {}, "Título", h("input", { name: "title", required: true, maxlength: 120, placeholder: "Ej.: Logo para mi cafetería" })),
     h("label", {}, "Descripción", h("textarea", { name: "description", required: true })),
     h("div", { class: "fields" },
-      h("label", {}, "Presupuesto", h("div", { class: "input-affix" }, h("span", {}, "$"), h("input", { name: "budget", type: "number", min: "0.01", step: "0.01", required: true, inputmode: "decimal" }))),
+      h("label", {}, "Presupuesto", h("div", { class: "input-affix" }, h("span", { class: "affix-mxn" }, "MXN"), h("input", { name: "budget", type: "number", min: "0.01", step: "0.01", required: true, inputmode: "decimal" }))),
       h("label", {}, "Fecha límite", h("input", { name: "deadline", type: "date", required: true }))),
     h("label", {}, "¿Quién puede hacerlo?", h("select", { name: "kind" }, h("option", { value: "" }, "Cualquiera"), ["HUMAN", "COMPUTE", "AGENT"].map((k) => h("option", { value: k }, KIND[k])))),
     h("label", {}, h("span", {}, "Entregables ", h("span", { class: "hint" }, "(uno por línea)")), h("textarea", { name: "deliverables", required: true })),
@@ -642,7 +704,7 @@ async function task(id) {
     }) },
       h("label", {}, "Como", h("select", { name: "provider_id" }, me.providers.map((p) => h("option", { value: p.id }, `${p.display_name} (${KIND[p.kind] || p.kind})`)))),
       h("div", { class: "fields" },
-        h("label", {}, "Monto", h("div", { class: "input-affix" }, h("span", {}, "$"), h("input", { name: "amount", type: "number", step: "0.01", min: "0.01", required: true, inputmode: "decimal" }))),
+        h("label", {}, "Monto", h("div", { class: "input-affix" }, h("span", { class: "affix-mxn" }, "MXN"), h("input", { name: "amount", type: "number", step: "0.01", min: "0.01", required: true, inputmode: "decimal" }))),
         h("label", {}, "Días", h("input", { name: "eta", type: "number", min: "1", required: true }))),
       h("label", {}, "Mensaje", h("input", { name: "message" })),
       h("div", {}, h("button", { class: "primary" }, "Enviar oferta"))));
@@ -720,7 +782,7 @@ async function provider() {
       h("label", {}, "Título", h("input", { name: "title", required: true })),
       h("label", {}, "Descripción", h("textarea", { name: "description", required: true })),
       h("div", { class: "fields" },
-        h("label", {}, "Precio", h("div", { class: "input-affix" }, h("span", {}, "$"), h("input", { name: "price", type: "number", step: "0.01", min: "0.01", required: true, inputmode: "decimal" }))),
+        h("label", {}, "Precio", h("div", { class: "input-affix" }, h("span", { class: "affix-mxn" }, "MXN"), h("input", { name: "price", type: "number", step: "0.01", min: "0.01", required: true, inputmode: "decimal" }))),
         h("label", {}, "Días de entrega", h("input", { name: "days", type: "number", min: "1", required: true }))),
       h("label", {}, "Validación", h("select", { name: "mode" }, ["HUMAN", "HYBRID", "DETERMINISTIC"].map((k) => h("option", { value: k }, STATE[k])))),
       h("div", {}, h("button", { class: "primary" }, "Publicar servicio")))) : null);
@@ -802,8 +864,8 @@ function buildNumbers(summary) {
       h("p", { class: "dash-label" }, live ? "Cobrado" : "Cobrado en modo prueba"),
       dashFigure(lead),
       h("p", { class: "dash-caption" }, live
-        ? "Confirmado por el banco. ISyMarket no retiene ese dinero."
-        : "Cobros sintéticos del fixture de pey: no es dinero real. Lo que confirma el banco se cuenta aparte, aquí abajo.")),
+        ? "Pago confirmado por Pey. ISyMarket no retiene ese dinero."
+        : "Cobros sintéticos del fixture de pey: no es dinero real. Lo que confirma Pey se cuenta aparte, aquí abajo.")),
     side.length
       ? h("div", { class: "dash-figures" }, side.map(([cents, label]) => h("div", {}, h("b", { class: "money" }, fmtMoney(cents)), h("span", {}, label))))
       : h("p", { class: "dash-idle" }, "Todavía no hay ventas en este periodo. Cuando entre el primer pedido, sus cifras aparecen aquí."),
@@ -829,7 +891,7 @@ function dashOrders(siteId, orders) {
   );
 }
 
-function dashSide(siteId, site) {
+function dashSide(siteId, site, customers = []) {
   const products = site.products || [];
   const noPhoto = products.filter((p) => !p.image_url).length;
   const noPrice = products.filter((p) => !p.price_cents).length;
@@ -842,6 +904,17 @@ function dashSide(siteId, site) {
       h("h2", {}, next.title),
       h("p", {}, next.body),
       h("button", { class: "primary", onclick: next.go }, next.action)),
+    (() => {
+      const owing = customers.filter((c) => c.outstanding_cents > 0);
+      const total = owing.reduce((t, c) => t + c.outstanding_cents, 0);
+      return h("section", { class: "dash-card" },
+        h("div", { class: "dash-card-head" },
+          h("h2", {}, "Mi clientela"),
+          h("button", { class: "ghost", onclick: () => route("site", siteId, { tab: "clientela" }) }, "Abrir", icon("arrow", "sm"))),
+        h("p", { class: "dash-count" }, h("b", {}, String(owing.length)), owing.length === 1 ? " clienta te debe " : " clientas te deben ",
+          h("b", { class: "money" }, fmtMoney(total))),
+        customers.length === 0 && h("p", { class: "dash-hint" }, "La libreta del fiado: anota a quién le fiaste y cobra por CoDi cuando pague."));
+    })(),
     h("section", { class: "dash-card" },
       h("div", { class: "dash-card-head" },
         h("h2", {}, "Catálogo"),
@@ -857,7 +930,7 @@ function dashboard(sites) {
   const site = sites.find((s) => s.id === wanted) || sites[0];
   localStorage.setItem(dashSiteKey, site.id);
   const numbersHost = h("div", { class: "dash-lead" });
-  const pending = { orders: api("GET", `/v1/sites/${site.id}/orders`).catch(() => []) };
+  const pending = { orders: api("GET", `/v1/sites/${site.id}/orders`).catch(() => []), customers: api("GET", `/v1/sites/${site.id}/customers`).then((r) => r.customers || []).catch(() => []) };
   dashNumbers(site.id, numbersHost);
   const rangeBar = h("div", { class: "dash-range", role: "group", "aria-label": "Periodo de los números" },
     DASH_RANGES.map(([key, label]) => h("button", {
@@ -878,15 +951,19 @@ function dashboard(sites) {
       h("p", {}, state(site.status), " ", h("span", { class: "dash-slug meta" }, "/" + site.slug))),
     h("div", { class: "dash-actions" },
       switcher,
+      h("div", { class: "notify-bell", "aria-live": "polite" }),
       h("button", { class: "primary", onclick: () => route("site", site.id) }, icon("pen", "sm"), "Abrir editor")));
+  const bellHost = head.querySelector(".notify-bell");
+  startSiteNotifier(site.id, bellHost);
+  cleanup.push(stopSiteNotifier);
   page(head, h("div", { class: "dash-range-row" }, h("span", { class: "eyebrow" }, "Periodo"), rangeBar),
     numbersHost,
     h("div", { class: "dash-body" }, h("div", { class: "dash-col" }), h("div", { class: "dash-col" })));
-  pending.orders.then((orders) => {
+  Promise.all([pending.orders, pending.customers]).then(([orders, customers]) => {
     const [left, right] = document.querySelectorAll(".dash-body .dash-col");
     if (!left || !right) return;
     left.append(dashOrders(site.id, orders));
-    right.append(dashSide(site.id, site));
+    right.append(dashSide(site.id, site, customers));
   });
 }
 
@@ -957,10 +1034,13 @@ async function site(id, opts = {}) {
     h("div", { class: stage === 1 ? "now" : "" }, h("span", { class: "k" }, "Vista previa"), h("b", {}, newest ? `Versión ${newest.n}` : "Ninguna"), h("span", {}, pending ? "lista para revisar" : newest ? rel(newest.created_at) : "genera la primera")),
     h("div", { class: stage === 2 ? "now" : "" }, h("span", { class: "k" }, "En línea"), h("b", {}, s.published_version ? `Versión ${s.published_version}` : "Nada publicado"), h("span", {}, s.published_version ? "lo que ven tus clientes" : "tú decides cuándo")));
   const vit = vitrina(s.products, accent);
+  const bellWrap = h("div", { class: "notify-bell", "aria-live": "polite" });
+  startSiteNotifier(id, bellWrap);
+  cleanup.push(stopSiteNotifier);
   const hero = h("section", { class: "site-hero" },
     h("div", { class: "id" },
       h("button", { class: "back", onclick: () => route("business") }, icon("back"), "Mi negocio"),
-      h("div", { class: "row" }, state(s.status), h("span", { class: "meta" }, "/" + s.slug)),
+      h("div", { class: "row" }, state(s.status), h("span", { class: "meta" }, "/" + s.slug), bellWrap),
       h("h1", {}, s.spec.name),
       s.spec.tagline ? h("p", { class: "tagline" }, s.spec.tagline) : h("p", { class: "tagline meta" }, "Sin frase todavía: agrégala en «Textos y estilo»."),
       flow,
@@ -973,7 +1053,7 @@ async function site(id, opts = {}) {
     vit.el);
 
   const panel = h("div", { role: "tabpanel", id: "site-panel", tabindex: "-1" });
-  const TABS = [["catalog", "Catálogo", s.products.length], ["texts", "Textos y estilo"], ["versions", "Versiones", versions.length], ["agent", "Taller del agente"], ["till", "Caja y pedidos", orders.length || null], ["ledger", "Libro y derechos"]];
+  const TABS = [["catalog", "Catálogo", s.products.length], ["texts", "Textos y estilo"], ["versions", "Versiones", versions.length], ["agent", "Taller del agente"], ["till", "Caja y pedidos", orders.length || null], ["clientela", "Mi clientela"], ["ledger", "Libro y derechos"]];
   const tablist = h("div", { class: "tabs", role: "tablist", "aria-label": "Secciones del sitio" });
   const showTab = async (key, focus = false) => {
     if (key !== siteTab && leaveGuard && !(await leaveGuard())) return;
@@ -982,7 +1062,7 @@ async function site(id, opts = {}) {
     for (const b of tablist.children) { const on = b.dataset.tab === key; b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1; if (on && focus) b.focus(); }
     panel.setAttribute("aria-labelledby", "tab-" + key);
     vit.focus(-1);
-    const fn = { catalog: catalogTab, texts: textsTab, versions: versionsTab, agent: workshopTab, till: tillTab, ledger: ledgerTab }[key];
+    const fn = { catalog: catalogTab, texts: textsTab, versions: versionsTab, agent: workshopTab, till: tillTab, clientela: clientelaTab, ledger: ledgerTab }[key];
     fill(panel, h("div", { class: "enter" }, await fn(ctx, vit)));
   };
   for (const [key, label, count] of TABS) tablist.append(h("button", { role: "tab", id: "tab-" + key, "data-tab": key, "aria-controls": "site-panel", onclick: () => showTab(key) }, label, count != null && h("span", { class: "count" }, count)));
@@ -1115,7 +1195,7 @@ function catalogTab(ctx, vit) {
         h("div", { class: "sub" }, skuEl, err("sku") && h("span", { id: errorId("sku"), class: "field-error" }, err("sku"))),
         err("name") && h("span", { id: errorId("name"), class: "field-error" }, err("name"))),
       h("div", { class: "cat" }, inp("category", { "aria-label": `Categoría de ${label}`, placeholder: "Categoría", list: "cats", maxlength: 40, disabled: removed })),
-      h("div", { class: "price" }, h("div", { class: "input-affix" }, h("span", {}, "$"), inp("price", { "aria-label": `Precio de ${label} en pesos`, inputmode: "decimal", placeholder: "0.00", disabled: removed })), err("price") && h("span", { id: errorId("price"), class: "field-error" }, err("price"))),
+      h("div", { class: "price" }, h("div", { class: "input-affix" }, h("span", { class: "affix-mxn" }, "MXN"), inp("price", { "aria-label": `Precio de ${label} en pesos`, inputmode: "decimal", placeholder: "0.00", disabled: removed })), err("price") && h("span", { id: errorId("price"), class: "field-error" }, err("price"))),
       h("div", { class: "ops" },
         !removed && h("button", { class: "ghost icon-only", "aria-label": `Más detalles de ${label}`, "aria-expanded": String(!more.hidden), onclick: (e) => { more.hidden = !more.hidden; e.currentTarget.setAttribute("aria-expanded", String(!more.hidden)); } }, icon("more")),
         !removed && h("button", { class: "ghost icon-only danger", "aria-label": `Quitar ${label}`, onclick: () => {
@@ -1442,6 +1522,39 @@ function tillTab(ctx) {
   const amount = h("input", { type: "number", step: "0.01", min: "1", placeholder: "0.00", inputmode: "decimal", "aria-label": "Monto libre en pesos" });
   const concept = h("input", { placeholder: "Concepto (opcional)", "aria-label": "Concepto", maxlength: 30 });
   const phone = h("input", { placeholder: "Celular a 10 dígitos", inputmode: "numeric", maxlength: 10, "aria-label": "Celular del cliente" });
+  // Libreta: la venta puede ir a una clienta (historial y, si no se cobra, fiado con fecha)
+  const clientSel = h("select", { "aria-label": "¿A quién le anotas la venta?" });
+  const dueDate = h("input", { type: "date", "aria-label": "Fecha prometida para pagar (opcional)" });
+  const fiadoRow = h("div", { class: "till-fiado", hidden: "" },
+    h("label", {}, "Fecha prometida", dueDate),
+    h("button", { class: "cajanota", onclick: run(async () => {
+      if (!clientSel.value) { toast("Elige a la clienta de la lista", "error"); return; }
+      const body = ticket.size ? { items: [...ticket].map(([sku, qty]) => ({ sku, qty })), concept: concept.value, customer_id: clientSel.value, ...(dueDate.value ? { due_at: dueDate.value } : {}) }
+        : { amount_cents: Math.round(Number(amount.value) * 100), concept: concept.value, customer_id: clientSel.value, ...(dueDate.value ? { due_at: dueDate.value } : {}) };
+      if (!ticket.size && !(body.amount_cents >= 100)) { toast("Agrega productos o escribe un monto de al menos $1", "error"); return; }
+      const o = await api("POST", `/v1/sites/${id}/pos-orders`, body);
+      toast(`Anotado en la libreta de ${clientSel.selectedOptions[0].textContent}. Nada se cobró.`);
+      clearTicket();
+      showNote(o.order);
+    }) }, icon("pen", "sm"), "Anotar en su cuenta"));
+  const chargeNow = (o) => run(async () => showSale(await api("POST", `/v1/orders/${o.id}/pay`, { method: "QR" })))();
+  const showNote = (o) => fill(sale, h("div", { class: "ticket" },
+    h("div", { class: "spread" }, state(o.status), money(o.balance_cents)),
+    h("p", { class: "meta" }, "Ya está en su libreta. Nada se cobró."),
+    h("div", { class: "row" },
+      h("button", { onclick: () => route("site", id, { tab: "clientela" }) }, "Ver su libreta"),
+      h("button", { class: "ghost", onclick: () => chargeNow(o) }, icon("qr", "sm"), "Cobrar ahora"))));
+  const clearTicket = () => { ticket.clear(); amount.value = ""; paint(); };
+  clientSel.append(h("option", { value: "" }, "Sin clienta — venta de mostrador"));
+  api("GET", `/v1/sites/${id}/customers`).then((r) => r.customers || []).then((cs) => {
+    for (const c of cs) clientSel.append(h("option", { value: c.id }, c.display_name));
+    clientSel.append(h("option", { value: "__new" }, "+ Nueva clienta…"));
+  }).catch(() => {});
+  clientSel.addEventListener("change", () => {
+    if (clientSel.value === "__new") { route("site", id, { tab: "clientela" }); return; }
+    fiadoRow.hidden = !clientSel.value;
+    paint();
+  });
   const lines = h("div", { class: "lines" });
   const total = h("div", { class: "total" }, fmtMoney(0));
   const sale = h("div");
@@ -1458,11 +1571,20 @@ function tillTab(ctx) {
     if (method === "PN" && !/^\d{10}$/.test(phone.value.replace(/\D/g, ""))) { toast("Escribe un celular de 10 dígitos", "error"); return; }
     chargeButtons.forEach((button) => { button.disabled = true; });
     try {
-      const body = ticket.size ? { items: [...ticket].map(([sku, qty]) => ({ sku, qty })), concept: concept.value } : { amount_cents: Math.round(Number(amount.value) * 100), concept: concept.value };
+      const fiado = clientSel.value ? { customer_id: clientSel.value, ...(dueDate.value ? { due_at: dueDate.value } : {}) } : {};
+      const body = ticket.size ? { items: [...ticket].map(([sku, qty]) => ({ sku, qty })), concept: concept.value, ...fiado } : { amount_cents: Math.round(Number(amount.value) * 100), concept: concept.value, ...fiado };
       if (!ticket.size && !(body.amount_cents >= 100)) { toast("Agrega productos o escribe un monto de al menos $1", "error"); return; }
       const o = await api("POST", `/v1/sites/${id}/pos-orders`, body);
-      const r = await api("POST", `/v1/orders/${o.order.id}/pay`, method === "PN" ? { method, phone_number: phone.value.replace(/\D/g, "") } : { method });
-      showSale(r);
+      clearTicket();
+      const payment = method === "PN" ? { method, phone_number: phone.value.replace(/\D/g, "") } : { method };
+      const requestPayment = async () => showSale(await api("POST", `/v1/orders/${o.order.id}/pay`, payment));
+      try {
+        await requestPayment();
+      } catch (err) {
+        fill(sale, h("div", { class: "ticket" }, money(o.order.total_cents),
+          h("button", { onclick: run(requestPayment) }, "Reintentar cobro del pedido")));
+        throw err;
+      }
     } finally { chargeButtons.forEach((button) => { button.disabled = false; }); }
   });
   const showSale = (o) => {
@@ -1479,22 +1601,266 @@ function tillTab(ctx) {
   };
   paint();
   const ORDER = { OPEN: "Pendiente", PAID: "Pagado", CANCELLED: "Cancelado" };
+  const NEG = { PROPOSED: "Esperando respuesta", ACCEPTED: "Tiempo aceptado", REJECTED: "Rechazado", EXPIRED: "Propuesta vencida" };
+  const FUL = { PREPARING: "En preparación", READY: "Listo para recoger", DELIVERED: "Entregado" };
+  const act = (fn) => run(async (e) => { await fn(e); route("site", id, { tab: "till" }); });
+  const PREP_QUICK = [10, 20, 30, 40, 50, 60];
+  const proposeTime = (orderId) => act(async (e) => {
+    const quick = Number(e.currentTarget.dataset.minutes ?? "");
+    const minutes = quick || Math.round(Number(e.currentTarget.closest(".order-actions")?.querySelector("input.min")?.value || 0));
+    if (!(Number.isInteger(minutes) && minutes >= 10 && minutes <= 240)) { toast("Escribe minutos entre 10 y 240 (por ejemplo 120)", "error"); return; }
+    const r = await api("POST", `/v1/orders/${orderId}/propose-time`, { prep_minutes: minutes });
+    toast(`Propusiste ${r.prep_minutes} minutos. El cliente tiene 15 para responder.`);
+  });
+  const moveFulfillment = (orderId, status) => act(async () => {
+    await api("POST", `/v1/orders/${orderId}/fulfillment`, { status });
+    toast(status === "PREPARING" ? "Pedido en preparación" : status === "READY" ? "¡Listo para recoger!" : "Pedido entregado");
+  });
+  const orderCell = (o) => {
+    if (o.status === "PAID") {
+      const f = o.fulfillment_status;
+      if (!f) return h("div", { class: "order-actions" }, h("button", { class: "quick-min", onclick: moveFulfillment(o.id, "PREPARING") }, "Empezar a preparar"));
+      if (f === "PREPARING") return h("div", { class: "order-actions" }, h("span", { class: "chip" }, FUL.PREPARING), h("button", { class: "quick-min", onclick: moveFulfillment(o.id, "READY") }, "Marcar listo"));
+      if (f === "READY") return h("div", { class: "order-actions" }, h("span", { class: "chip" }, FUL.READY), h("button", { class: "quick-min", onclick: moveFulfillment(o.id, "DELIVERED") }, "Marcar entregado"));
+      return h("span", { class: "chip ok" }, FUL.DELIVERED);
+    }
+    if (o.status === "OPEN" && o.channel === "ONLINE" && (o.negotiation_status === null || o.negotiation_status === "EXPIRED")) {
+      if (s.negotiation_required !== 1) return h("span", { class: "meta" }, "Esperando tu cobro");
+      return h("div", {},
+        h("div", { class: "order-actions" }, PREP_QUICK.map((m) => h("button", { class: "quick-min", "data-minutes": String(m), onclick: proposeTime(o.id) }, `${m} min`)),
+          h("span", { class: "order-actions", style: "display:inline-flex" }, h("input", { class: "min", type: "number", min: "10", max: "240", step: "1", inputmode: "numeric", placeholder: "120", "aria-label": "Minutos personalizados" }), h("button", { class: "quick-min", onclick: proposeTime(o.id) }, "Enviar"))),
+        h("span", { class: "meta" }, o.negotiation_status === "EXPIRED" ? "La propuesta venció: propone de nuevo" : "Nueva solicitud: propón el tiempo"));
+    }
+    if (o.status === "OPEN" && o.channel === "ONLINE" && o.negotiation_status) {
+      const label = `${NEG[o.negotiation_status] ?? o.negotiation_status}${o.prep_minutes ? ` · ${o.prep_minutes} min` : ""}`;
+      return h("span", { class: "chip " + (o.negotiation_status === "ACCEPTED" ? "ok" : o.negotiation_status === "PROPOSED" ? "" : "warn") }, label);
+    }
+    return h("span", { class: "meta" }, o.channel === "POS" ? "Mostrador" : "");
+  };
+  const negToggle = h("input", { type: "checkbox", checked: s.negotiation_required === 1, onchange: run(async (e) => {
+    await api("POST", `/v1/sites/${id}/negotiation`, { negotiation_required: e.target.checked });
+    toast(e.target.checked ? "Acordar tiempo activado: los pedidos en línea se cobran sólo cuando el cliente acepta el tiempo" : "Negociación apagada: los pedidos en línea se cobran como antes");
+    route("site", id, { tab: "till" });
+  }) });
+  // §9 «De vecinito»: el comerciante declara su disponibilidad de proximidad.
+  const vOn = h("input", { type: "checkbox", checked: s.vecinito_enabled === 1 });
+  const vRadius = h("input", { type: "number", min: "100", max: "10000", step: "10", value: s.vecinito_radius_m ?? 500, "aria-label": "Radio de cobertura en metros" });
+  const vCap = h("input", { type: "number", min: "1", max: "100", step: "1", value: s.vecinito_capacity ?? 3, "aria-label": "Capacidad de pedidos simultáneos" });
+  const vPrep = h("input", { type: "number", min: "10", max: "240", step: "5", value: s.vecinito_prep_minutes ?? 30, "aria-label": "Minutos prometidos" });
+  const vHours = h("input", { type: "text", maxlength: "120", value: s.vecinito_hours ?? "", placeholder: "Lunes a sábado, 9:00 a 20:00", "aria-label": "Horario de De vecinito" });
+  const vecinitoCard = () => {
+    const err = h("p", { class: "field-error", hidden: true });
+    const save = run(async () => {
+      const on = vOn.checked;
+      const radius = Math.round(Number(vRadius.value || 0)), cap = Math.round(Number(vCap.value || 0)), prep = Math.round(Number(vPrep.value || 0));
+      if (on && (!(radius >= 100 && radius <= 10000) || !(cap >= 1 && cap <= 100) || !(prep >= 10 && prep <= 240))) {
+        err.hidden = false; err.textContent = "Para activar: radio 100–10,000 m, capacidad 1–100, minutos 10–240."; return;
+      }
+      err.hidden = true;
+      await api("POST", `/v1/sites/${id}/vecinito`, { vecinito_enabled: on, vecinito_radius_m: on ? radius : null, vecinito_capacity: on ? cap : null, vecinito_prep_minutes: on ? prep : null, vecinito_hours: vHours.value.trim() || null });
+      toast(on ? "De vecinito activado: tus vecinos ya ven tu cobertura" : "De vecinito apagado");
+      route("site", id, { tab: "till" });
+    });
+    return h("details", { class: "vecinito-config" },
+      h("summary", {}, "De vecinito ", vOn.checked ? "· activo" : "", " — comercio de proximidad (opcional, sin cargo)"),
+      h("div", { class: "fields", style: "grid-template-columns:repeat(auto-fit,minmax(140px,1fr));margin:10px 0" },
+        h("label", {}, "Radio (metros)", vRadius),
+        h("label", {}, "Capacidad (pedidos a la vez)", vCap),
+        h("label", {}, "Tiempo prometido (minutos)", vPrep),
+        h("label", {}, "Horario", vHours)),
+      h("label", { style: "display:flex;gap:8px;align-items:center;margin:0 0 10px" }, vOn, h("span", {}, "Activar «De vecinito» en mi tienda")),
+      err,
+      h("button", { class: "primary", onclick: save }, "Guardar De vecinito"));
+  };
+  // Hackatón §6: pinta el QR en <canvas> desde la matriz cruda (nunca innerHTML, cero markup inyectado).
+  const qrCanvas = (url) => {
+    const bits = encodeQR(url, "raw", { ecc: "medium", border: 4 });
+    const px = 8;
+    const c = document.createElement("canvas");
+    c.width = c.height = bits.length * px;
+    c.className = "qr-canvas";
+    c.setAttribute("role", "img");
+    c.setAttribute("aria-label", "Código QR del enlace " + url);
+    const g = c.getContext("2d");
+    g.fillStyle = "#fff";
+    g.fillRect(0, 0, c.width, c.height);
+    g.fillStyle = "#000";
+    bits.forEach((row, y) => row.forEach((on, x) => { if (on) g.fillRect(x * px, y * px, px, px); }));
+    return c;
+  };
+  const codiCard = () => {
+    const storeUrl = `${location.origin}/tienda/${s.slug}`;
+    const box = h("div", { class: "qr-box" });
+    const show = (url, label) => box.replaceChildren(qrCanvas(url), h("p", { class: "meta" }, label), h("a", { class: "meta", href: url, target: "_blank", rel: "noopener" }, url));
+    const summary = h("summary", {}, "Cobrar con CoDi — QR presencial para imprimir o mostrar");
+    if (s.status !== "PUBLISHED")
+      return h("details", { class: "codi-qr" }, summary, h("p", { class: "meta" }, "Publica tu tienda para activar los QR: llevan a tu catálogo en línea."));
+    show(storeUrl, "QR del establecimiento (B): abre tu tienda completa; el cliente arma su pedido y paga con CoDi.");
+    const chips = [h("button", { class: "ghost", onclick: () => show(storeUrl, "QR del establecimiento (B): abre tu tienda completa; el cliente arma su pedido y paga con CoDi.") }, "Tienda completa")];
+    for (const p of s.products) {
+      const url = `${storeUrl}?sku=${encodeURIComponent(p.sku)}`;
+      chips.push(h("button", { class: "ghost", onclick: () => show(url, `QR de «${p.name}» (A): lo agrega directo al carrito; el cliente paga con CoDi.`) }, p.name));
+    }
+    return h("details", { class: "codi-qr" }, summary,
+      h("p", { class: "meta" }, "Escanea y paga: el QR abre tu tienda real; al pagar, Pey genera el QR CoDi con el importe exacto por operación. Escanear no cobra ni marca nada."),
+      h("div", { class: "quick" }, chips),
+      box);
+  };
   const ordersView = orders.length
-    ? h("div", { class: "table-wrap" }, h("table", { class: "orders" },
-        h("thead", {}, h("tr", {}, h("th", {}, "Cuándo"), h("th", {}, "Canal"), h("th", {}, "Concepto"), h("th", {}, "Estado"), h("th", { style: "text-align:right" }, "Total"))),
-        h("tbody", {}, orders.map((o) => h("tr", {}, h("td", {}, when(o.created_at)), h("td", {}, o.channel === "POS" ? "Mostrador" : "En línea"), h("td", {}, o.concept), h("td", {}, h("span", { class: "chip " + (TONE[o.status] || "") }, ORDER[o.status] || o.status)), h("td", { class: "num" }, money(o.total_cents)))))))
+    ? h("div", { class: "table-wrap", role: "region", "aria-label": "Pedidos de la tienda", tabindex: "0" }, h("table", { class: "orders" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Cuándo"), h("th", {}, "Canal"), h("th", {}, "Concepto"), h("th", {}, "Estado"), h("th", {}, "Tiempo / preparación"), h("th", { style: "text-align:right" }, "Total"))),
+        h("tbody", {}, orders.map((o) => h("tr", {}, h("td", {}, when(o.created_at)), h("td", {}, o.channel === "POS" ? "Mostrador" : "En línea"), h("td", {}, o.concept), h("td", {}, h("span", { class: "chip " + (TONE[o.status] || "") }, ORDER[o.status] || o.status)), h("td", {}, orderCell(o)), h("td", { class: "num" }, money(o.total_cents)))))))
     : h("div", { class: "empty" }, h("b", {}, "Sin pedidos todavía"), h("span", {}, "Aquí aparecen los cobros de mostrador y los pedidos de tu página."));
   return h("section", {},
-    h("div", { class: "section-head" }, h("div", {}, h("h2", {}, "Caja"), h("p", {}, "Cobra en el mostrador con CoDi. El dinero va directo a la cuenta del negocio; un cobro sólo cuenta como pagado cuando pey lo confirma."))),
+    h("div", { class: "section-head" }, h("div", {}, h("h2", {}, "Caja"), h("p", {}, "Cobra en el mostrador con CoDi. ISyMarket no retiene el dinero; un cobro sólo cuenta como pagado cuando pey lo confirma."))),
     off ? h("p", { class: "notice" }, icon("lock"), "Los cobros están apagados en este servidor: puedes preparar el ticket, pero no cobrar.") : !CONFIG.payments_real ? h("p", { class: "fixture" }, "Modo prueba: los cobros son simulados y no se mueve dinero.") : null,
     h("div", { class: "till" },
       h("div", { style: "display:grid;gap:16px;align-content:start" },
         s.products.length ? h("div", { class: "quick" }, s.products.map((p) => h("button", { "aria-label": `Agregar ${p.name} al ticket`, onclick: () => { ticket.set(p.sku, (ticket.get(p.sku) || 0) + 1); paint(); } }, h("b", {}, p.name), money(p.price_cents)))) : h("p", { class: "meta" }, "Agrega productos en «Catálogo» para cobrarlos con un toque."),
-        h("div", { class: "fields" }, h("label", {}, "Monto libre", h("div", { class: "input-affix" }, h("span", {}, "$"), amount)), h("label", {}, "Concepto", concept))),
+        h("div", { class: "fields" }, h("label", {}, "Monto libre", h("div", { class: "input-affix" }, h("span", { class: "affix-mxn" }, "MXN"), amount)), h("label", {}, "Concepto", concept))),
       h("div", {}, h("div", { class: "ticket" }, h("div", { class: "eyebrow" }, "Ticket"), lines, total,
+      h("label", { class: "till-cl" }, "¿A quién le anotas la venta?", clientSel), fiadoRow,
       h("div", { class: "pay-methods" },
           (() => { const qrButton = h("button", { class: "primary", disabled: off, onclick: charge("QR") }, icon("qr"), "Cobrar con QR CoDi"); const pn = h("button", { disabled: off, onclick: charge("PN"), style: "white-space:nowrap" }, icon("phone"), "Enviar al celular"); const link = h("button", { class: "ghost", disabled: off, onclick: charge("LINK") }, icon("card"), "Link de pago con tarjeta"); chargeButtons.push(qrButton, pn, link); return [qrButton, h("div", { class: "row", style: "flex-wrap:nowrap" }, phone, pn), link]; })()), sale))),
-    h("h2", {}, "Pedidos"), ordersView);
+    h("h2", {}, "Pedidos"),
+    h("label", { class: "neg-toggle", style: "display:flex;gap:8px;align-items:center;margin:0 0 8px" }, negToggle,
+      h("span", {}, "Acordar tiempo de preparación antes de cobrar (pedidos en línea)")),
+    // Hackatón §9 «De vecinito»: disponibilidad, radio, horario y capacidad. Sin cargo obligatorio.
+    vecinitoCard(),
+    // Hackatón §6 «Cobrar con CoDi»: QR presencial A (por producto) y B (establecimiento).
+    codiCard(),
+    ordersView);
+}
+
+
+// ---- Mi clientela: la libreta del fiado (compose mi-clientela-fiado-fidelizacion-v01, P0+FASE 4)
+// El saldo siempre llega del servidor (deriva de pedidos OPEN); aquí no se calcula ni se escribe nada.
+// Las copys de pantalla son las pactadas en docs/CLIENTELA.md.
+async function clientelaTab(ctx) {
+  const { id } = ctx;
+  const off = CONFIG.payments_mode === "off";
+  const list = (await api("GET", `/v1/sites/${id}/customers`).catch(() => ({ customers: [] }))).customers;
+  const host = h("div");
+
+  // ---------- alta de clienta (details plegado: dar de alta es lo menos frecuente) ----------
+  const nameIn = h("input", { placeholder: "Ej. Chonita", maxlength: 80, "aria-label": "Nombre o apodo de la clienta" });
+  const contactIn = h("input", { placeholder: "Celular o howl, opcional", maxlength: 60, "aria-label": "Contacto de la clienta" });
+  const noteIn = h("input", { placeholder: "Nota, opcional (ej. vecina de la 5)", maxlength: 200, "aria-label": "Nota sobre la clienta" });
+  const addForm = h("form", { class: "stack", onsubmit: run(async (e) => {
+    if (!nameIn.value.trim()) { toast("Escribe el nombre o apodo", "error"); return; }
+    await api("POST", `/v1/sites/${id}/customers`, { display_name: nameIn.value.trim(), contact: contactIn.value.trim(), note: noteIn.value.trim() });
+    toast("Clienta anotada en tu libreta");
+    route("site", id, { tab: "clientela" });
+  }) },
+    h("div", { class: "fields" },
+      h("label", {}, "Nombre o apodo", nameIn),
+      h("label", {}, "Contacto", contactIn),
+      h("label", {}, "Nota", noteIn)),
+    h("div", {}, h("button", { class: "primary" }, "Guardar clienta")));
+
+  // ---------- el panel de un cobro: pedido → QR → confirmación (mismos estados que la caja) ----------
+  const chargePanel = (order, onDone) => {
+    const box = h("div", { class: "cl-charge" });
+    const paint = (o) => {
+      const p = o.payment;
+      const qr = p && normalizeQrImage(p.qr_image);
+      const done = o.status === "PAID" || p?.status === "CONFIRMED";
+      const expired = p && p.status === "EXPIRED";
+      fill(box,
+        h("div", { class: "spread" }, done ? state(o.status === "PAID" ? "PAID" : "CONFIRMED") : expired ? h("span", { class: "chip warn" }, "Código vencido") : p ? state(p.status === "REQUESTED" ? "PENDING" : p.status) : null,
+          h("b", { class: "money" }, fmtMoney(o.balance_cents))),
+        h("p", { class: "meta" }, done ? (o.status === "PAID" ? "Pago confirmado por Pey. Nada se cobró de más." : `Abono de ${fmtMoney(p.amount_cents)} confirmado. Saldo pendiente: ${fmtMoney(o.balance_cents)}.`) : expired
+          ? "Venció el código, no la deuda: puedes generar otro por lo que aún debe."
+          : "El cobro llega a la cuenta Pey de quien opera la tienda; el saldo baja cuando Pey confirma el pago."),
+        qr && !done && !expired ? h("img", { class: "qr", src: qr, alt: "QR CoDi para el cobro" }) : null,
+        h("div", { class: "row" },
+          done ? null : expired
+            ? h("button", { class: "primary", onclick: run(async () => paint(await api("POST", `/v1/orders/${o.id}/pay`, { method: "QR", amount_cents: p.amount_cents }))) }, "Generar código nuevo")
+            : h("button", { onclick: run(async () => paint(await api("POST", `/v1/orders/${o.id}/refresh`))), disabled: off }, "Consultar a pey"),
+          CONFIG.payments_mode === "fixture" && !done && !expired ? h("button", { class: "ghost", onclick: run(async () => paint((await api("POST", `/v1/dev/fixture/orders/${o.id}/pay`, {})).order)) }, "Simular pago (modo prueba)") : null,
+          done ? h("button", { class: "ghost", onclick: onDone }, "Volver a la libreta") : null));
+    };
+    paint(order);
+    return box;
+  };
+
+  // ---------- pedir un cobro (o abono) sobre UNA anotación abierta ----------
+  const askAbono = (order, onPaid, onBack) => {
+    const amount = h("input", { type: "number", step: "0.01", min: "0.01", inputmode: "decimal", value: (order.balance_cents / 100).toFixed(2), "aria-label": "Cuánto le vas a cobrar a la clienta" });
+    return h("div", { class: "cl-ask" },
+      h("label", { class: "cl-amount" }, "Cobrar a esta anotación", h("div", { class: "input-affix" }, h("span", {}, "$"), amount),
+        h("span", { class: "hint" }, `Debe ${fmtMoney(order.balance_cents)} de este fiado; cámbialo si te abona menos.`)),
+      h("div", { class: "row" },
+        h("button", { class: "primary", disabled: off, onclick: run(async () => {
+          const cents = Math.round(Number(amount.value || 0) * 100);
+          if (!Number.isSafeInteger(cents) || cents < 1 || cents > order.balance_cents) { toast("Escribe un importe entre un centavo y el saldo pendiente", "error"); return; }
+          const r = await api("POST", `/v1/orders/${order.id}/pay`, { method: "QR", amount_cents: cents });
+          swap(chargePanel(r, onPaid));
+        }) }, icon("qr", "sm"), order.balance_cents === order.total_cents ? "Cobrar" : "Pedir abono"),
+        h("button", { class: "ghost", onclick: onBack }, "Volver")));
+  };
+
+  const swap = (node) => { fill(host, node); };
+
+  // ---------- la libreta: lista con los tercios pactados ----------
+  const today = new Date().toISOString().slice(0, 10);
+  const dueToday = (c) => c.next_due_at && c.next_due_at.slice(0, 10) <= today;
+  const renderList = (filter = "all") => {
+    const inGroup = (c) => filter === "all" || (filter === "owe" && c.outstanding_cents > 0) || (filter === "today" && dueToday(c)) || (filter === "ok" && c.outstanding_cents === 0);
+    const rows = list.filter(inGroup);
+    const counts = { all: list.length, owe: list.filter((c) => c.outstanding_cents > 0).length, today: list.filter(dueToday).length, ok: list.filter((c) => c.outstanding_cents === 0).length };
+    const seg = h("div", { class: "cl-seg", role: "group", "aria-label": "Filtrar la libreta" },
+      [["all", "Todas"], ["owe", "Me deben"], ["today", "Por cobrar hoy"], ["ok", "Al corriente"]].map(([k, label]) =>
+        h("button", { type: "button", "aria-pressed": String(filter === k), onclick: () => renderList(k) }, label, h("span", { class: "count" }, counts[k]))));
+    fill(host, seg,
+      rows.length ? h("div", { class: "cl-list" }, rows.map((c) => h("button", { type: "button", class: "cl-row", onclick: () => renderCustomer(c.id) },
+          h("span", { class: "cl-and" }, h("b", {}, c.display_name), h("span", { class: "meta" }, c.open_orders === 0 ? (c.outstanding_cents === 0 ? null : "Al corriente") : `${c.open_orders} ${c.open_orders === 1 ? "anotación" : "anotaciones"}`)),
+          dueToday(c) ? h("span", { class: "chip warn" }, "Por cobrar hoy") : c.outstanding_cents === 0 ? h("span", { class: "chip ok" }, "Al corriente") : null,
+          h("span", { class: "cl-balance money" + (c.outstanding_cents ? "" : " cl-zero") }, c.outstanding_cents ? fmtMoney(c.outstanding_cents) : "—"),
+          icon("chev", "sm"))))
+        : h("div", { class: "empty" }, icon("store", "lg"), h("b", {}, filter === "all" ? "Tu libreta está vacía" : "Nadie en este grupo"),
+          h("span", {}, filter === "all" ? "Anota la primera venta a fiado desde «Caja y pedidos»: elige a la clienta y usa «Anotar en su cuenta»." : "Cambia el filtro para ver al resto."),
+          filter === "all" ? h("button", { onclick: () => route("site", id, { tab: "till" }) }, "Ir a la caja") : null));
+  };
+
+  // ---------- ficha de una clienta ----------
+  const renderCustomer = (customerId) => {
+    api("GET", `/v1/sites/${id}/customers/${customerId}`).then((c) => {
+      const summary = list.find((item) => item.id === customerId);
+      if (summary) Object.assign(summary, { outstanding_cents: c.outstanding_cents, open_orders: c.open_orders, next_due_at: c.next_due_at });
+      const open = c.orders.filter((o) => o.status === "OPEN");
+      const balanceOf = (o) => (o.status === "OPEN" ? o.total_cents - (o.paid_cents || 0) : 0);
+      const swapAsk = (o) => { const b = { ...o, balance_cents: balanceOf(o) }; fill(host, askAbono(b, () => renderCustomer(customerId), () => renderCustomer(customerId))); };
+      const openRow = (o) => h("div", { class: "cl-fiado" },
+        h("div", { class: "cl-fiado-main" },
+          h("b", {}, o.concept || "Fiado"),
+          h("span", { class: "meta" }, (o.paid_cents ? `Le faltan ${fmtMoney(balanceOf(o))} de ` : "Se lo anotaste ") + `${fmtMoney(o.total_cents)} · ${when(o.created_at)}`)),
+        h("span", { class: "cl-balance money" }, fmtMoney(balanceOf(o))),
+        h("button", { class: "primary", disabled: off, onclick: () => swapAsk(o) }, balanceOf(o) < o.total_cents ? "Pedir abono" : "Cobrar"));
+      fill(host,
+        h("button", { class: "back", onclick: () => renderList("all") }, icon("back", "sm"), "Mi clientela"),
+        h("div", { class: "cl-customer" },
+          h("h2", {}, c.display_name),
+          h("p", { class: "meta" }, [c.contact, c.note].filter(Boolean).join(" · ") || "Sin contacto ni nota"),
+          h("div", { class: "cl-totals" },
+            h("div", {}, h("span", { class: "eyebrow" }, c.outstanding_cents > 0 ? "Le faltan" : "Estado"), h("p", { class: "cl-total money" }, c.outstanding_cents > 0 ? fmtMoney(c.outstanding_cents) : "Al corriente")),
+            h("div", {}, h("span", { class: "eyebrow" }, "Anotaciones abiertas"), h("p", { class: "cl-total" }, String(c.open_orders))),
+            c.next_due_at ? h("div", {}, h("span", { class: "eyebrow" }, "Prometió pagar"), h("p", { class: "cl-total" }, new Date(c.next_due_at).toLocaleDateString("es-MX", { day: "numeric", month: "long" }))) : null),
+          h("h3", {}, "Por cobrar"),
+          open.length ? h("div", { class: "cl-list" }, open.map(openRow)) : h("p", { class: "meta" }, "Nada pendiente: está al corriente."),
+          c.orders.length > open.length ? h("details", { class: "cl-history" }, h("summary", {}, "Historial completo"), h("div", { class: "cl-list" }, c.orders.filter((o) => o.status !== "OPEN").map((o) =>
+            h("div", { class: "cl-fiado cl-fiado-done" },
+              h("div", { class: "cl-fiado-main" }, h("b", {}, o.concept || "Fiado"), h("span", { class: "meta" }, `Pagó ${fmtMoney(o.paid_cents || o.total_cents)} · ${when(o.created_at)}`)),
+              state(o.status), h("span", { class: "cl-balance money" }, fmtMoney(o.total_cents)))))) : null));
+    }).catch(() => renderList("all"));
+  };
+
+  renderList("all");
+  return h("section", {},
+    h("div", { class: "section-head" }, h("div", {}, h("h2", {}, "Mi clientela"),
+      h("p", {}, "La libreta del fiado: lo que te deben, anotado a cada clienta. Fiado no es cobrado — el saldo baja cuando Pey confirma el pago."))),
+    h("details", { class: "cl-add" }, h("summary", {}, icon("plus"), "Nueva clienta"), h("div", { class: "cl-add-body" }, addForm)),
+    host);
 }
 
 // ---- operational ledger & licensed assets (M1-M4)
@@ -1559,7 +1925,7 @@ async function ledgerTab(ctx) {
       kpi("Utilidad bruta", m.gross_profit_cents === null ? "No estimada" : fmtMoney(m.gross_profit_cents), m.gross_profit_cents === null ? "Faltan costos en uno o más productos" : "Sólo con cobertura completa de costos")),
     h("h2", {}, "Asientos recientes"),
     entriesRes.entries.length
-      ? h("div", { class: "table-wrap" }, h("table", { class: "orders" },
+      ? h("div", { class: "table-wrap", role: "region", "aria-label": "Pedidos de la tienda", tabindex: "0" }, h("table", { class: "orders" },
           h("thead", {}, h("tr", {}, h("th", {}, "Fecha"), h("th", {}, "Tipo"), h("th", {}, "Origen"), h("th", {}, "Detalle"), h("th", { style: "text-align:right" }, "Monto"))),
           h("tbody", {}, entriesRes.entries.map((e) => h("tr", {},
             h("td", {}, when(e.occurred_at)),

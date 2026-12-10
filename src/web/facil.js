@@ -1240,7 +1240,7 @@ function renderStep4() {
   const canLivePublish = Boolean(state.account?.token || state.config.dev_signup);
 
   const paymentExplain = state.config.payments_mode === "live"
-    ? "Cobro directo con CoDi / Pey disponible: el dinero entra directo a tu cuenta bancaria sin intermediarios."
+    ? "Cobro con CoDi / Pey disponible: Pey procesa el pago e ISyMarket no retiene el dinero."
     : state.config.payments_mode === "fixture"
       ? "Pedidos por WhatsApp activos desde hoy. También tienes disponible el simulador de cobros CoDi para probar cómo pagan tus clientes."
       : "Tus clientes pueden ver tu catálogo y enviarte su pedido directo a tu WhatsApp para pagar al entregar o por transferencia.";
@@ -1339,7 +1339,7 @@ function renderStep4() {
       const hintNode = h("p", { id: "f-clabe-hint", class: "field-help" }, hintText);
       return h("div", { class: "card-box", id: "payout-account-box" },
         h("h2", {}, "¿A qué cuenta cae el dinero? (CoDi / Pey · opcional)"),
-        h("p", { class: "field-help" }, "0% custodia: ISyMarket nunca retiene tus fondos. Cada cobro CoDi vía Pey entra directo a tu cuenta bancaria."),
+        h("p", { class: "field-help" }, "ISyMarket no retiene fondos: Pey procesa cada cobro CoDi. Para que caiga en tu propia cuenta, Pey debe autorizarlo y tu cuenta debe estar verificada."),
         h("div", { class: "form-two" },
           h("div", { class: "field" },
             h("label", { for: "f-clabe" }, "CLABE interbancaria (18 dígitos)"),

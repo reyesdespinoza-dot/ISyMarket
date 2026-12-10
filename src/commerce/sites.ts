@@ -7,6 +7,7 @@ import { BuildError, builderSocket, materializeSite } from "./build";
 import { HostingError, LocalHosting, type HostingProvider } from "./hosting";
 import { buildAppFiles, safeImageUrl, siteText, validateSpec, validSlug, type ProductRow, type ProductVariantGroup, type SiteSpec } from "./sitegen";
 import { assertVersionAssetsAllowed, validateImageBinary } from "./assets";
+import { assertNotProhibited } from "./taxonomy";
 import { assertSiteMediaCapacityInTx, consumeAiGenerationMediaInTx } from "./ai_generation";
 import {
   DOCUMENT_COMPILER_VERSION,
@@ -80,6 +81,7 @@ export function createSite(db: DB, p: Principal, body: Record<string, unknown>) 
   if (!providerId || !actsForProvider(db, p, providerId)) throw forbidden("you do not act for this provider");
   const slug = validSlug(body.slug);
   const spec = validateSpec(body);
+  assertNotProhibited(spec, "site");
   return db.transaction(() => {
     if (db.query("SELECT 1 FROM sites WHERE slug = ?").get(slug)) throw conflict("slug already taken", "SLUG_TAKEN");
     const id = newId("sit");
@@ -93,12 +95,60 @@ export function createSite(db: DB, p: Principal, body: Record<string, unknown>) 
 export function updateSite(db: DB, p: Principal, id: string, body: Record<string, unknown>) {
   requireScope(p, "site:write");
   const spec = validateSpec(body);
+  assertNotProhibited(spec, "site");
   return db.transaction(() => {
     const s = loadSite(db, id);
     requireOwner(db, p, s);
     db.query("UPDATE sites SET spec = ?, updated_at = ? WHERE id = ?").run(canonical(spec), nowIso(), id);
     appendEvent(db, { actor: p.userId, type: "site.updated", entity: "site", entityId: id });
     return getSite(db, p, id);
+  }).immediate();
+}
+
+/**
+ * Hackatón: opt-in de negociación por tienda. Cuando negotiation_required = 1, los pedidos
+ * ONLINE sólo se cobran después de que el comprador aceptó el tiempo de preparación (§6 del brief).
+ * No toca el spec (el candado es de cumplimiento, no de contenido).
+ */
+export function setSiteNegotiation(db: DB, p: Principal, id: string, body: Record<string, unknown>) {
+  requireScope(p, "site:write");
+  const enabled = body.negotiation_required;
+  if (typeof enabled !== "boolean") throw invalid("negotiation_required must be true or false");
+  return db.transaction(() => {
+    const s = loadSite(db, id);
+    requireOwner(db, p, s);
+    db.query("UPDATE sites SET negotiation_required = ?, updated_at = ? WHERE id = ?").run(enabled ? 1 : 0, nowIso(), id);
+    appendEvent(db, { actor: p.userId, type: "site.negotiation_toggled", entity: "site", entityId: id, data: { negotiation_required: enabled } });
+    return { id, negotiation_required: enabled };
+  }).immediate();
+}
+
+/**
+ * Hackatón §9 «De vecinito»: el comerciante declara su disponibilidad de comercio de
+ * proximidad — radio de cobertura, horario, capacidad simultánea y tiempo prometido.
+ * Opt-in, sin cargo obligatorio: la gratificación (§10) es aparte y voluntaria.
+ */
+export function setSiteVecinito(db: DB, p: Principal, id: string, body: Record<string, unknown>) {
+  requireScope(p, "site:write");
+  if (typeof body.vecinito_enabled !== "boolean") throw invalid("vecinito_enabled must be true or false");
+  const optNum = (v: unknown, f: string, min: number, max: number): number | null => {
+    if (v === null || v === undefined) return null;
+    if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) throw invalid(`${f} must be an integer ${min}..${max}`);
+    return v;
+  };
+  const enabled = body.vecinito_enabled;
+  const radius = optNum(body.vecinito_radius_m, "vecinito_radius_m", 100, 10_000);
+  const capacity = optNum(body.vecinito_capacity, "vecinito_capacity", 1, 100);
+  const prep = optNum(body.vecinito_prep_minutes, "vecinito_prep_minutes", 10, 240);
+  const hours = typeof body.vecinito_hours === "string" ? body.vecinito_hours.trim().slice(0, 120) : "";
+  if (enabled && (radius == null || capacity == null || prep == null)) throw invalid("para activar De vecinito define radio (metros), capacidad y minutos");
+  return db.transaction(() => {
+    const s = loadSite(db, id);
+    requireOwner(db, p, s);
+    db.query("UPDATE sites SET vecinito_enabled = ?, vecinito_radius_m = ?, vecinito_capacity = ?, vecinito_prep_minutes = ?, vecinito_hours = ?, updated_at = ? WHERE id = ?")
+      .run(enabled ? 1 : 0, radius, capacity, prep, hours || null, nowIso(), id);
+    appendEvent(db, { actor: p.userId, type: "site.vecinito_configured", entity: "site", entityId: id, data: { vecinito_enabled: enabled, vecinito_radius_m: radius, vecinito_capacity: capacity, vecinito_prep_minutes: prep, vecinito_hours: hours } });
+    return { id, vecinito_enabled: enabled, vecinito_radius_m: radius, vecinito_capacity: capacity, vecinito_prep_minutes: prep, vecinito_hours: hours || null };
   }).immediate();
 }
 
@@ -136,11 +186,15 @@ export function validateProducts(list: unknown) {
       return { label, options };
     });
     const shippable = o.shippable === undefined ? true : Boolean(o.shippable);
+    const name = t(o.name, "name", 80, 1);
+    const description = t(o.description, "description", 600);
+    const category = t(o.category, "category", 40);
+    assertNotProhibited([name, description, category], `products[${i}]`);
     return {
       sku,
-      name: t(o.name, "name", 80, 1),
-      description: t(o.description, "description", 600),
-      category: t(o.category, "category", 40),
+      name,
+      description,
+      category,
       price_cents: price,
       image_url: safeImageUrl(o.image_url, `products[${i}].image_url`),
       variants,
@@ -588,7 +642,7 @@ export function publishedSnapshot(db: DB, siteId: string, publishedVersionId: st
 
 /** Public catalog for the order page: only published sites, immutable snapshot of published spec & products. */
 export function publicCatalog(db: DB, slug: string) {
-  const s = db.query("SELECT id, slug, status, published_version_id FROM sites WHERE slug = ?").get(slug) as Record<string, any> | null;
+  const s = db.query("SELECT id, slug, status, published_version_id, vecinito_enabled, vecinito_radius_m, vecinito_capacity, vecinito_prep_minutes, vecinito_hours FROM sites WHERE slug = ?").get(slug) as Record<string, any> | null;
   if (!s || s.status !== "PUBLISHED" || !s.published_version_id) throw notFound("store not found");
   const snap = publishedSnapshot(db, s.id, s.published_version_id);
   return {
@@ -599,6 +653,9 @@ export function publicCatalog(db: DB, slug: string) {
     logo_url: snap.spec.logo_url ?? null,
     palette: snap.spec.palette ?? null,
     shipping: snap.spec.shipping ?? null,
+    vecinito: s.vecinito_enabled === 1
+      ? { enabled: true, radius_m: s.vecinito_radius_m, capacity: s.vecinito_capacity, prep_minutes: s.vecinito_prep_minutes, hours: s.vecinito_hours ?? null }
+      : { enabled: false },
     site_url: `/s/${s.slug}/`,
     site_version_id: snap.versionId,
     published_version: snap.n,

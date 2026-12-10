@@ -1,4 +1,5 @@
 import { templateArtCss } from "./template-art";
+import { assertNotProhibited } from "./taxonomy";
 import { compileDesignLayer, compileFrameworkLayer, FRAMEWORK_REGISTRY, validateBuildMode, validateDesignLayer, type BuildMode, type DesignLayer } from "./design_engine";
 import { requireScope, type Principal } from "../core/auth";
 import { appendEvent } from "../core/audit";
@@ -531,7 +532,7 @@ export function migrateSpecToDocument(spec: SiteSpec): DocumentIR {
       type: "footer",
       props: {
         line: `${spec.name} — tienda creada con ISyMarket`,
-        note: "Los pagos van directo a la cuenta del negocio. ISyMarket no retiene fondos.",
+        note: "Pagos con CoDi, confirmados por Pey. ISyMarket no retiene fondos.",
       },
       layout: { width: "full" },
     },
@@ -675,8 +676,10 @@ export function applyOps(doc: DocumentIR, ops: unknown[]): { next: DocumentIR; d
         const item = Array.isArray(items) ? items[Number(faqField[1])] : null;
         if (found.node.type !== "faq" || !item || typeof item !== "object") throw invalid("FAQ item not found");
         item[faqField[2]!] = siteText(o.value, `ops[${idx}].value`, 600);
+        assertNotProhibited(item[faqField[2]!], `ops[${idx}]`);
       } else {
         found.node.props[field] = siteText(o.value, `ops[${idx}].value`, 1200);
+        assertNotProhibited(found.node.props[field], `ops[${idx}]`);
       }
       diff.push({ op: opName, target: `${nodeId}.${field}` });
     } else if (opName === "node.set_custom_html") {
@@ -1134,7 +1137,7 @@ function renderNodeHtml(
       return `<section id="contacto" class="ism-contact" ${attrs}><h2 data-edit-field="heading">${esc(p.heading || "Contacto")}</h2>${addr ? `<p>${esc(addr)}</p>` : ""}${shipNote}<div class="ism-actions">${links.join("")}</div></section>`;
     }
     case "footer":
-      return `<footer class="ism-footer" ${attrs}><p data-edit-field="line"><strong>${esc(p.line || `${spec.name} — ISyMarket`)}</strong></p><p class="ism-muted" data-edit-field="note">${esc(p.note || "Los pagos van directo a la cuenta del negocio. ISyMarket no guarda tu dinero.")}</p></footer>`;
+      return `<footer class="ism-footer" ${attrs}><p data-edit-field="line"><strong>${esc(p.line || `${spec.name} — ISyMarket`)}</strong></p><p class="ism-muted" data-edit-field="note">${esc(p.note || "Pagos con CoDi, confirmados por Pey. ISyMarket no guarda tu dinero.")}</p></footer>`;
     case "custom_block":
       return `<section class="ism-custom" ${attrs}>${sanitizeCustomHtml(p.html ?? "")}${kidsHtml}</section>`;
     case "component": {
@@ -1265,6 +1268,7 @@ img{max-width:100%;display:block}
 .ism-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
 .ism-nav a.ism-btn,.ism-btn,.ism-btn-sm{display:inline-flex;align-items:center;justify-content:center;padding:var(--btn-pad,10px 18px);border-radius:var(--btn-radius,10px);background:var(--color-accent,#2563eb);color:var(--accent-text,#fff);text-decoration:none;font-weight:600;font-size:var(--btn-font-size,.94rem);border:0}
 .ism-btn-sm{padding:var(--btn-sm-pad,7px 13px);font-size:var(--btn-sm-font-size,.86rem)}
+@media (pointer:coarse){.ism-nav a,.ism-btn,.ism-btn-sm,.ism-btn-ghost{min-height:44px}}
 .ism-btn-ghost{display:inline-flex;align-items:center;justify-content:center;padding:var(--btn-pad,10px 16px);border-radius:var(--btn-radius,10px);border:1px solid var(--color-border,#e5e7eb);color:var(--color-text,#1f2937);text-decoration:none;font-weight:500;font-size:var(--btn-font-size,.92rem);background:transparent}
 .ism-grid{display:grid;grid-template-columns:repeat(var(--ism-grid-cols,${doc.breakpoints.desktop.columns}),minmax(0,1fr));gap:18px;margin-top:14px}
 .ism-card{background:var(--color-surface,#f8f9fa);border:1px solid var(--color-border,#e5e7eb);border-radius:var(--radius-card,14px);overflow:hidden;display:flex;flex-direction:column}

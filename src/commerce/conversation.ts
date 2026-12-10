@@ -93,8 +93,9 @@ function cleanText(raw: unknown, max = 180): string {
 }
 
 function formatPesos(cents: number): string {
+  // Hackatón: formato oficial «120.00 MXN» — dos decimales, sin símbolo.
   const n = cents / 100;
-  return "$" + n.toLocaleString("es-MX", { minimumFractionDigits: cents % 100 === 0 ? 0 : 2, maximumFractionDigits: 2 }) + " MXN";
+  return n.toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " MXN";
 }
 
 function parsePriceMatch(raw: string): number | null {
@@ -590,7 +591,7 @@ function runBusinessInsights(db: DB, principal: Principal | null, siteId: string
         } else if (today.metrics.collected_simulated_cents > 0) {
           lines.push(`Cobros de prueba (simulado / fixture) hoy: ${formatPesos(today.metrics.collected_simulated_cents)} (${paidToday} pedido${paidToday === 1 ? "" : "s"} pagado${paidToday === 1 ? "" : "s"}).`);
         } else {
-          lines.push(`Cobros confirmados hoy: $0 MXN (${todayOrders.length} pedido${todayOrders.length === 1 ? "" : "s"} registrado${todayOrders.length === 1 ? "" : "s"}).`);
+          lines.push(`Cobros confirmados hoy: 0.00 MXN (${todayOrders.length} pedido${todayOrders.length === 1 ? "" : "s"} registrado${todayOrders.length === 1 ? "" : "s"}).`);
         }
         if (today.metrics.receivable_cents > 0) {
           lines.push(`Pendiente por cobrar hoy: ${formatPesos(today.metrics.receivable_cents)}.`);

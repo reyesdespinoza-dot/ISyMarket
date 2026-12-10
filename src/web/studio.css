@@ -972,3 +972,6 @@ a:hover { text-decoration: underline; text-decoration-thickness: 1px; }
 .ico-align-left { --i: url("data:image/svg+xml,%3Csvg xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox%3D'0 0 16 16'%3E%3Cpath d%3D'M2.5 4h11 M2.5 8h7 M2.5 12h9' fill%3D'none' stroke%3D'%23000' stroke-width%3D'1.5' stroke-linecap%3D'round' stroke-linejoin%3D'round'%2F%3E%3C%2Fsvg%3E"); -webkit-mask-image: var(--i); mask-image: var(--i); }
 .ico-align-center { --i: url("data:image/svg+xml,%3Csvg xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox%3D'0 0 16 16'%3E%3Cpath d%3D'M2.5 4h11 M4.5 8h7 M3.5 12h9' fill%3D'none' stroke%3D'%23000' stroke-width%3D'1.5' stroke-linecap%3D'round' stroke-linejoin%3D'round'%2F%3E%3C%2Fsvg%3E"); -webkit-mask-image: var(--i); mask-image: var(--i); }
 .ico-align-right { --i: url("data:image/svg+xml,%3Csvg xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox%3D'0 0 16 16'%3E%3Cpath d%3D'M2.5 4h11 M6.5 8h7 M4.5 12h9' fill%3D'none' stroke%3D'%23000' stroke-width%3D'1.5' stroke-linecap%3D'round' stroke-linejoin%3D'round'%2F%3E%3C%2Fsvg%3E"); -webkit-mask-image: var(--i); mask-image: var(--i); }
+
+/* A finger is not a mouse: header controls keep a 44px hit area on touch screens. */
+@media (pointer: coarse) { .brand, .new-chat-btn { min-height: 44px; } }

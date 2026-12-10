@@ -167,8 +167,8 @@ label .hint { font-weight: 400; color: var(--mute); }
 form.stack { display: grid; gap: var(--s-4); max-width: 680px; }
 .fields { display: grid; gap: var(--s-4); grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
 .input-affix { position: relative; display: flex; align-items: center; }
-.input-affix > span { position: absolute; left: 12px; color: var(--mute); pointer-events: none; }
-.input-affix > input { padding-left: 24px; text-align: right; font-variant-numeric: tabular-nums; }
+.input-affix > span { position: absolute; right: 12px; color: var(--mute); pointer-events: none; }
+.input-affix > input { padding-left: 12px; padding-right: 46px; text-align: right; font-variant-numeric: tabular-nums; }
 
 /* ---------- chips & labels */
 .chip { display: inline-flex; align-items: center; gap: 6px; font-size: var(--t-xs); font-weight: 600; letter-spacing: .02em; padding: 3px 10px; border-radius: var(--r-pill); background: var(--sunken); color: var(--ink-2); white-space: nowrap; }
@@ -286,6 +286,8 @@ dialog.confirm .actions { display: flex; justify-content: flex-end; gap: var(--s
 .flow b { font-weight: 600; color: var(--ink); }
 .flow span { color: var(--mute); font-size: var(--t-xs); }
 .flow .now { background: var(--acc-soft); }
+/* Tinte activo: dentro de una banda teñida el texto secundario no puede usar el apagado (4.16:1 < 4.5). */
+.flow .now .k, .flow .now span { color: var(--ink-2); }
 .flow .now b { color: var(--acc-ink); }
 
 /* vitrina */
@@ -465,6 +467,7 @@ dialog.confirm .actions { display: flex; justify-content: flex-end; gap: var(--s
 .i-box { --m: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8M12 13v8%22/%3E%3C/svg%3E"); }
 .i-layers { --m: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M12 3l9 5-9 5-9-5zM3 13l9 5 9-5%22/%3E%3C/svg%3E"); }
 .i-qr { --m: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 18h2v2h-2zM14 18h2M18 14h2%22/%3E%3C/svg%3E"); }
+.i-bell { --m: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9%22/%3E%3Cpath d=%22M10.3 21a1.94 1.94 0 0 0 3.4 0%22/%3E%3C/svg%3E"); }
 .i-phone { --m: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M7 3h10a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM11 18h2%22/%3E%3C/svg%3E"); }
 .i-card { --m: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M3 6h18v12H3zM3 10h18M7 15h3%22/%3E%3C/svg%3E"); }
 .i-lock { --m: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3%22/%3E%3C/svg%3E"); }
@@ -546,6 +549,51 @@ dialog.confirm .actions { display: flex; justify-content: flex-end; gap: var(--s
 .im-pill-badge.terra .b-dot { background: var(--terra); }
 .im-pill-badge.human .b-dot { background: var(--human); }
 .im-pill-badge.compute .b-dot { background: var(--compute); }
+
+/* Chips picables: pica y la palabra rara se explica, como prometió la portada.
+   <details> nativo = funciona con dedo, teclado y lector de pantalla. */
+.im-chip { position: relative; }
+.im-chip summary {
+  list-style: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  min-height: 40px;
+  border-radius: var(--r-pill);
+  font-size: .95rem;
+  font-weight: 600;
+  color: var(--ink-2);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  border: 1px solid var(--line-strong);
+  transition: border-color 180ms var(--ease), color 180ms var(--ease);
+}
+.im-chip summary::-webkit-details-marker { display: none; }
+.im-chip summary:hover { border-color: var(--acc); color: var(--ink); }
+.im-chip summary:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.im-chip .chip-plus {
+  font-size: .72rem; font-weight: 700; color: var(--acc-ink, #0d5c50);
+  background: color-mix(in srgb, var(--acc) 22%, transparent);
+  border-radius: 999px; padding: 1px 7px; flex: none;
+}
+.im-chip[open] summary { border-color: var(--acc); color: var(--ink); }
+.im-chip p {
+  margin: 8px 0 0;
+  padding: 12px 14px;
+  max-width: 46ch;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md, 12px);
+  font-size: 1rem;
+  line-height: 1.55;
+  color: var(--ink-2);
+  box-shadow: var(--shadow-2);
+}
+
+/* Héroe plano (sin orbital ni campo): una columna, letra que se lee sin lentes. */
+.im-hero-plain { grid-template-columns: minmax(0, 1fr); }
+.im-hero-plain .im-lead { font-size: clamp(1.125rem, 1rem + .6vw, 1.35rem); line-height: 1.55; }
 .im-hero h1 {
   font-family: var(--font-display);
   font-size: clamp(2.25rem, 1.4rem + 2.8vw, 3.65rem);
@@ -577,6 +625,7 @@ dialog.confirm .actions { display: flex; justify-content: flex-end; gap: var(--s
   font-size: .95rem;
 }
 .im-btn-link { min-height: 36px; padding: 4px 10px; font-weight: 600; font-size: .88rem; border-radius: var(--r-pill); color: var(--acc-ink); }
+@media (pointer: coarse) { .im-btn-link { min-height: var(--hit); } } /* the early coarse rule loses to this one by source order */
 .im-btn-link:hover { background: var(--acc-soft); color: var(--acc-strong); }
 .im-hero-sub-row {
   display: flex;
@@ -1020,6 +1069,9 @@ html.im-scroll-reveal .im-reveal.is-in {
 
 @media (max-width: 980px) {
   .im-hero { grid-template-columns: 1fr; }
+  /* One column: the copy spans the page, so a scrim bleeding 56px to the right widened the
+     document and the whole page scrolled sideways on phones. Keep it inside the column. */
+  .im-hero-copy::before { inset: -32px 0; }
   .im-pillar-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .im-mod-list { grid-template-columns: 1fr; }
   .im-dark-band { grid-template-columns: 1fr; }
@@ -1076,6 +1128,8 @@ html.im-scroll-reveal .im-reveal.is-in {
 .dash-card p { margin: 0; color: var(--ink-2); font-size: var(--t-sm); }
 .dash-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-3); flex-wrap: wrap; }
 .dash-card-head .ghost { min-height: 32px; padding: 0 var(--s-2); font-size: var(--t-sm); }
+/* Touch: the compact card links must still be a full finger target (WCAG 2.5.5 / Apple HIG 44px). */
+@media (pointer: coarse) { .dash-card-head .ghost { min-height: var(--hit); } }
 .dash-next { background: var(--acc-soft); border-color: color-mix(in srgb, var(--acc) 26%, var(--line)); }
 .dash-next h2 { font-family: var(--font-display); font-size: var(--t-xl); }
 .dash-next .primary { justify-self: start; }
@@ -1107,3 +1161,92 @@ html.im-scroll-reveal .im-reveal.is-in {
 .inv-out pre { max-height: 240px; overflow: auto; }
 .inv-stale { margin: 0; }
 .inv-approvals .notice.danger { background: var(--danger-soft); color: var(--danger); }
+
+/* ---- Hackatón §4: campana «¡Te están tocando!» ---- */
+.notify-bell { position: relative; }
+.notify-bell .bell { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line, #d8d2c4); background: var(--card, #fff); color: inherit; border-radius: 999px; padding: 7px 12px; font: inherit; }
+.notify-bell .bell.ringing { border-color: var(--danger, #b3261e); color: var(--danger, #b3261e); font-weight: 700; animation: bell-ring 1.2s ease-in-out infinite; }
+.notify-bell .bell.quiet { opacity: .5; cursor: default; }
+@keyframes bell-ring { 0%, 100% { transform: rotate(0); } 20% { transform: rotate(12deg); } 40% { transform: rotate(-10deg); } 60% { transform: rotate(6deg); } 80% { transform: rotate(-4deg); } }
+.notify-bell .bell-list { position: absolute; right: 0; top: 110%; z-index: 70; list-style: none; margin: 0; padding: 8px; min-width: 250px; background: var(--card, #fff); border: 1px solid rgba(0,0,0,.14); box-shadow: 0 10px 28px rgba(0,0,0,.16); }
+.notify-bell .bell-list:not(:empty) { display: block; }
+.notify-bell .bell-item { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 7px 6px; border-bottom: 1px dashed rgba(0,0,0,.08); }
+.notify-bell .bell-item:last-child { border-bottom: none; }
+.notify-bell .bell-item b { font-size: var(--t-sm, 13px); }
+.notify-bell .bell-item.hot b { color: var(--danger, #b3261e); }
+.notify-bell .bell-item .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--acc, #0d5c50); justify-self: start; }
+/* Acciones de pedido en Caja: negociación de tiempo + preparación */
+.order-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.order-actions .quick-min { padding: 3px 8px; font-size: var(--t-xs, 12px); }
+.order-actions input.min { width: 64px; }
+
+/* ---- Hackaton 6 "Cobrar con CoDi": QR presencial. QR canvas, sin markup inyectado. ---- */
+.codi-qr { border: 1px solid rgba(0,0,0,.12); border-radius: 12px; padding: 10px 14px; margin: 0 0 14px; }
+.codi-qr summary { cursor: pointer; font-weight: 600; }
+.codi-qr .quick { margin: 10px 0; }
+.qr-box { display: grid; justify-items: center; gap: 8px; padding: 12px 0 4px; }
+.qr-canvas { border: 1px solid rgba(0,0,0,.12); border-radius: 8px; image-rendering: pixelated; max-width: 100%; height: auto; }
+.qr-box a { word-break: break-all; }
+
+/* ---------- Mi clientela: la libreta del fiado (compose P0) ----------
+   Bandas y filetes, no cajas anidadas: la libreta es una lista de renglones como
+   en papel. El saldo es cifras tabulares de Inter; «Me deben» manda. */
+.cl-add summary { color: var(--acc-ink); font-weight: 600; }
+.cl-add-body { max-width: 560px; margin-top: var(--s-3); }
+.cl-seg { display: flex; gap: var(--s-1); border: 1px solid var(--line-strong); border-radius: var(--r-pill); padding: 3px; background: var(--surface); margin: var(--s-5) 0 var(--s-2); width: fit-content; }
+.cl-seg button { border: 0; background: transparent; color: var(--ink-2); font-size: var(--t-sm); font-weight: 500; min-height: 36px; padding: 0 var(--s-3); border-radius: var(--r-pill); padding-right: 6px; }
+.cl-seg button + button { border-left: 0; }
+.cl-seg button:hover { background: var(--sunken); color: var(--ink); }
+.cl-seg button[aria-pressed="true"] { background: var(--acc-soft); color: var(--acc-ink); font-weight: 600; }
+.cl-seg .count { font-size: var(--t-xs); color: var(--mute); margin-left: 4px; }
+@media (pointer: coarse) { .cl-seg button { min-height: var(--hit); } }
+
+.cl-list { display: grid; }
+.cl-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: var(--s-3); width: 100%; text-align: left; padding: var(--s-3) 0; border: 0; border-top: 1px solid var(--line); background: none; border-radius: 0; box-shadow: none; cursor: pointer; min-height: 56px; font: inherit; }
+.cl-row:first-child { border-top: 0; }
+.cl-row:hover { background: var(--acc-soft); }
+.cl-row .cl-and { display: grid; gap: 1px; min-width: 0; }
+.cl-row b { font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cl-balance { font-size: 1.1rem; font-weight: 600; font-variant-numeric: tabular-nums; justify-self: end; color: var(--ink); }
+/* «—» de saldo cero: la cifra manda; el cero es estado, no cantidad (tinta suave). */
+.cl-balance.cl-zero { color: var(--mute); font-weight: 500; }
+.cl-row .i-chev { color: var(--mute); }
+
+.cl-customer { display: grid; gap: var(--s-3); margin-top: var(--s-2); }
+.cl-customer h2 { margin: 0; }
+.cl-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0; border-top: 1px solid var(--line-strong); border-bottom: 1px solid var(--line); padding: var(--s-3) 0; }
+.cl-totals > div { display: grid; gap: 2px; padding-right: var(--s-4); }
+.cl-total { margin: 0; font-size: 1.5rem; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.cl-customer h3 { font-family: var(--font-display); font-size: var(--t-lg); margin: var(--s-4) 0 0; }
+
+.cl-fiado { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--s-3); padding: var(--s-3) 0; border-top: 1px solid var(--line); }
+.cl-fiado-main { display: grid; gap: 1px; min-width: 0; }
+.cl-fiado-main b { font-weight: 600; color: var(--ink); }
+.cl-fiado .primary { min-height: 36px; padding: 0 var(--s-3); font-size: var(--t-sm); }
+.cl-fiado-done { color: var(--muted); }
+.cl-history { margin-top: var(--s-2); }
+.cl-history summary { color: var(--mute); }
+
+.cl-ask, .cl-charge { display: grid; gap: var(--s-3); border-top: 1px solid var(--line); padding-top: var(--s-4); margin-top: var(--s-2); }
+.cl-amount { max-width: 320px; }
+.cl-charge img.qr { justify-self: start; }
+.cl-charge .spread { align-items: center; }
+
+@media (max-width: 640px) {
+  .cl-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "and balance" "chips chips"; row-gap: 2px; }
+  .cl-row .cl-and { grid-area: and; }
+  .cl-row .chip { grid-area: chips; justify-self: start; }
+  .cl-row .cl-balance { grid-area: balance; }
+  .cl-row .i-chev { display: none; }
+  .cl-fiado { grid-template-columns: minmax(0, 1fr); }
+  .cl-fiado .primary { justify-self: start; }
+  .cl-totals { grid-template-columns: 1fr 1fr; }
+}
+
+/* la caja: el renglón de libreta dentro del ticket */
+.till-fiado { display: grid; gap: var(--s-2); margin-top: var(--s-3); padding-top: var(--s-3); border-top: 1px dashed var(--line-strong); }
+.till-fiado label { font-size: var(--t-xs); }
+.till-fiado input { min-height: 38px; }
+.till-fiado .cajanota { justify-self: start; border-color: var(--acc); color: var(--acc-ink); font-weight: 600; }
+.till-cl { font-size: var(--t-xs); padding-top: var(--s-2); min-height: 38px; }
+.till-cl select { min-height: 38px; }

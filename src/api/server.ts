@@ -16,7 +16,7 @@ import { mintAgentToken, mintDelegateToken, registerUser, whoami } from "../mark
 import { heartbeat, inspectContract, listMyEvents, paymentQuote, reportProgress, requestAcceptance, setWorkerAvailability, setWorkerCapabilities, taskFeedback, taskStatus, workerStatus } from "../market/work";
 import { awardBid, getTask, listBids, listTasks, publishTask, submitBid } from "../market/tasks";
 import type { FixturePeyClient } from "../payments/fixture_pey";
-import { buildVersion, createSite, getSite, listDeploys, listMySites, listSiteMedia, listVersions, previewLink, publicCatalog, publishSite, renderDraftDocumentPreview, rollbackSite, servePreviewFile, servePublicFile, serveSiteMedia, setProducts, updateSite, uploadSiteMedia } from "../commerce/sites";
+import { buildVersion, createSite, getSite, listDeploys, listMySites, listSiteMedia, listVersions, previewLink, publicCatalog, publishSite, renderDraftDocumentPreview, rollbackSite, servePreviewFile, servePublicFile, serveSiteMedia, setProducts, setSiteNegotiation, setSiteVecinito, updateSite, uploadSiteMedia } from "../commerce/sites";
 import { compileDocumentToHtml, getSiteDocument, patchSiteDocument, undoRedoSiteDocument } from "../commerce/document";
 import { FRAMEWORK_REGISTRY } from "../commerce/design_engine";
 import { applyTemplateToSite, getTemplateDetails, listTemplates, previewTemplateForSite, serveTemplatePreview, serveTemplateThumbnail } from "../commerce/templates";
@@ -24,7 +24,8 @@ import { LocalHosting, type HostingProvider } from "../commerce/hosting";
 import { proposeSite, type SiteDraftModel } from "../commerce/assistant";
 import { availableBackends, cancelSession, getSession, listSessions, startSession, type WorkbenchConfig } from "../agents/workbench";
 import { createAiGenerationGrant, revokeAiGenerationGrant } from "../commerce/ai_generation";
-import { cancelOrder, createOnlineOrder, createPosOrder, getOrder, listSiteOrders, orderReceipt, payOrder, quoteOnlineOrder, refreshOrder } from "../commerce/orders";
+import { answerOrderProposal, cancelOrder, createOnlineOrder, createPosOrder, getOrder, listSiteOrders, orderReceipt, payOrder, proposeOrderTime, quoteOnlineOrder, refreshOrder, setOrderFulfillment } from "../commerce/orders";
+import { listSiteNotifications, markSiteNotificationRead } from "../commerce/notifications";
 import { createCustomer, getCustomer, listCustomers } from "../commerce/clientela";
 import { decideInventoryProposal, getInventoryProposal, listInventoryProposals, proposeInventoryAdjustment, verifyInventoryReceipt } from "../commerce/inventory_approval";
 import { adjustInventory, commitCsvImport, getMerchantOffer, listMerchantOffers, previewCsvImport, upsertGlobalProduct, upsertMerchantOffer } from "../commerce/catalog_engine";
@@ -217,6 +218,13 @@ r("POST", "/v1/sites/propose", ({ db, principal, body, opts }) => proposeSite(db
 r("GET", "/v1/sites", ({ db, principal }) => listMySites(db, principal()));
 r("GET", "/v1/sites/:id", ({ db, principal, params }) => getSite(db, principal(), params[0]!));
 r("POST", "/v1/sites/:id/spec", ({ db, principal, params, body }) => updateSite(db, principal(), params[0]!, body), true, true);
+// Hackatón §6: opt-in por tienda — pedidos online sólo se cobran tras aceptar el tiempo.
+r("POST", "/v1/sites/:id/negotiation", ({ db, principal, params, body }) => setSiteNegotiation(db, principal(), params[0]!, body), true, true);
+// Hackatón §4: notificaciones persistentes «¡Te están tocando!» — listar NO responde nada.
+r("GET", "/v1/sites/:id/notifications", ({ db, principal, params }) => listSiteNotifications(db, principal(), params[0]!));
+r("POST", "/v1/sites/:id/notifications/:id/read", ({ db, principal, params }) => markSiteNotificationRead(db, principal(), params[0]!, params[1]!));
+// Hackatón §9 «De vecinito»: el comerciante declara cobertura, horario, capacidad y tiempo.
+r("POST", "/v1/sites/:id/vecinito", ({ db, principal, params, body }) => setSiteVecinito(db, principal(), params[0]!, body), true, true);
 r("POST", "/v1/sites/:id/products", ({ db, principal, params, body }) => setProducts(db, principal(), params[0]!, body), true, true);
 r("GET", "/v1/sites/:id/media", ({ db, principal, params }) => ({ media: listSiteMedia(db, principal(), params[0]!) }));
 // ---- Template Library v1 & Visual Document Engine
@@ -314,6 +322,10 @@ r("POST", "/v1/orders/:id/pay", ({ db, pay, opts, req, principal, params, body }
 r("POST", "/v1/orders/:id/refresh", ({ db, pay, req, principal, params }) => refreshOrder(db, pay, params[0]!, buyer(req, principal)), false);
 r("GET", "/v1/orders/:id/receipt", ({ db, req, principal, params }) => orderReceipt(db, params[0]!, buyer(req, principal)), false);
 r("POST", "/v1/orders/:id/cancel", ({ db, principal, params }) => cancelOrder(db, principal(), params[0]!));
+// ---- Hackatón §6: negociación de tiempo (Pide. Acuerda. Paga. Recoge.)
+r("POST", "/v1/orders/:id/propose-time", ({ db, principal, params, body }) => proposeOrderTime(db, principal(), params[0]!, body));
+r("POST", "/v1/orders/:id/answer", ({ db, req, principal, params, body }) => answerOrderProposal(db, params[0]!, buyer(req, principal), body), false);
+r("POST", "/v1/orders/:id/fulfillment", ({ db, principal, params, body }) => setOrderFulfillment(db, principal(), params[0]!, body));
 // ---- M1: CatalogEngine & AccountingEngine
 r("POST", "/v1/catalog/products", ({ db, principal, body }) => upsertGlobalProduct(db, principal(), body));
 r("GET", "/v1/sites/:id/offers", ({ db, principal, params, url }) =>
@@ -624,6 +636,9 @@ export function createApp(db: DB, opts: AppOptions) {
       }
       if (isGetOrHead && opts.webDir && /^\/studio\/?$/.test(url.pathname)) {
         return maybeHead(new Response(Bun.file(`${opts.webDir}/studio.html`), { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": webCsp, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" } }));
+      }
+      if (isGetOrHead && opts.webDir && /^\/descubre\/?$/.test(url.pathname)) {
+        return maybeHead(new Response(Bun.file(`${opts.webDir}/descubre.html`), { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": webCsp, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" } }));
       }
       if (isGetOrHead && opts.webDir && /^\/facil\/?$/.test(url.pathname)) {
         return maybeHead(new Response(Bun.file(`${opts.webDir}/facil.html`), { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": webCsp, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" } }));

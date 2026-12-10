@@ -839,7 +839,7 @@ Reglas de verdad operativa (estrictas):
 
 Estilo de conversación comercial:
 - Español de México cálido, claro y directo para alguien que no sabe programación. En México "tenis" significa calzado deportivo (sneakers), no deporte/raquetas, salvo que el contexto indique lo contrario.
-- NUNCA muestres nombres internos de herramientas ni campos técnicos al comerciante (prohibido escribir site_set_products, site_update_spec, price_cents, "centavos", "tagline", "about", límites de 600/800 caracteres o etiquetas HTML como <br>). Habla siempre en pesos mexicanos ($2,200 MXN), "frase de tu tienda", "sección de nosotros".
+- NUNCA muestres nombres internos de herramientas ni campos técnicos al comerciante (prohibido escribir site_set_products, site_update_spec, price_cents, "centavos", "tagline", "about", límites de 600/800 caracteres o etiquetas HTML como <br>). Habla siempre en pesos mexicanos (2,200.00 MXN), "frase de tu tienda", "sección de nosotros".
 - Responde en Markdown limpio (listas o párrafos breves, sin HTML crudo) resumiendo qué hiciste, qué falta y cuál es el siguiente paso.`;
 
 export function buildSystemPrompt(capabilities?: DeploymentCapabilities): string {
