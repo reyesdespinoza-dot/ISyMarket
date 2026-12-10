@@ -102,6 +102,24 @@ export function updateSite(db: DB, p: Principal, id: string, body: Record<string
   }).immediate();
 }
 
+/**
+ * Hackatón: opt-in de negociación por tienda. Cuando negotiation_required = 1, los pedidos
+ * ONLINE sólo se cobran después de que el comprador aceptó el tiempo de preparación (§6 del brief).
+ * No toca el spec (el candado es de cumplimiento, no de contenido).
+ */
+export function setSiteNegotiation(db: DB, p: Principal, id: string, body: Record<string, unknown>) {
+  requireScope(p, "site:write");
+  const enabled = body.negotiation_required;
+  if (typeof enabled !== "boolean") throw invalid("negotiation_required must be true or false");
+  return db.transaction(() => {
+    const s = loadSite(db, id);
+    requireOwner(db, p, s);
+    db.query("UPDATE sites SET negotiation_required = ?, updated_at = ? WHERE id = ?").run(enabled ? 1 : 0, nowIso(), id);
+    appendEvent(db, { actor: p.userId, type: "site.negotiation_toggled", entity: "site", entityId: id, data: { negotiation_required: enabled } });
+    return { id, negotiation_required: enabled };
+  }).immediate();
+}
+
 /** Validate a merchant (or model-proposed) product list. Throws 400 on the first bad field. */
 export function validateProducts(list: unknown) {
   if (!Array.isArray(list) || list.length > MAX_PRODUCTS) throw invalid(`products must be a list of at most ${MAX_PRODUCTS}`);

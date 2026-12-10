@@ -316,6 +316,9 @@ CREATE TABLE IF NOT EXISTS sites (
   build_sha256 TEXT,                                 -- hash over the published file set
   built_at     TEXT,
   published_version_id TEXT REFERENCES site_versions(id), -- the live version (pointer swap = publish/rollback)
+  -- Hackatón comercio de proximidad: opt-in per store — when 1, online orders may only be
+  -- charged after the buyer ACCEPTED the merchant's proposed preparation time.
+  negotiation_required INTEGER NOT NULL DEFAULT 0 CHECK (negotiation_required IN (0,1)),
   created_by   TEXT NOT NULL REFERENCES users(id),
   created_at   TEXT NOT NULL,
   updated_at   TEXT NOT NULL
@@ -551,6 +554,29 @@ CREATE TABLE IF NOT EXISTS orders (
 CREATE INDEX IF NOT EXISTS orders_reservation_expiry
   ON orders(site_id, reservation_expires_at)
   WHERE channel = 'ONLINE' AND status = 'OPEN' AND paid_cents = 0;
+-- ---- Hackatón: negociación de tiempo de preparación (Pide. Acuerda. Paga. Recoge.).
+-- Section 6 del brief: la solicitud NO cobra; el comerciante propone minutos, el comprador
+-- acepta o rechaza, y sólo tras aceptar existe cobro. Opt-in por tienda (sites.negotiation_required).
+CREATE TABLE IF NOT EXISTS order_negotiations (
+  order_id     TEXT PRIMARY KEY REFERENCES orders(id),
+  status       TEXT NOT NULL CHECK (status IN ('PROPOSED','ACCEPTED','REJECTED','EXPIRED')),
+  prep_minutes INTEGER NOT NULL CHECK (prep_minutes BETWEEN 10 AND 240),
+  proposed_by  TEXT NOT NULL,               -- merchant user id
+  proposed_at  TEXT NOT NULL,
+  expires_at   TEXT NOT NULL,               -- buyer answer window (15 min); lazily expired
+  answered_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS order_negotiations_pending
+  ON order_negotiations(expires_at)
+  WHERE status = 'PROPOSED';
+-- Preparación y entrega (post-pago). Phase E del brief: statuses never contradict money states —
+-- orders.status stays OPEN/PAID/CANCELLED; this tracks only the physical hand-off of PAID orders.
+CREATE TABLE IF NOT EXISTS order_fulfillment (
+  order_id   TEXT PRIMARY KEY REFERENCES orders(id),
+  status     TEXT NOT NULL CHECK (status IN ('PREPARING','READY','DELIVERED')),
+  set_by     TEXT NOT NULL,                 -- merchant user id
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS order_payments (
   id                 TEXT PRIMARY KEY,
   order_id           TEXT NOT NULL REFERENCES orders(id),
@@ -849,6 +875,7 @@ function migrate(db: DB) {
   }
   const siteCols = (db.query("SELECT name FROM pragma_table_info('sites')").all() as Array<{ name: string }>).map((c) => c.name);
   if (siteCols.length && !siteCols.includes("published_version_id")) db.exec("ALTER TABLE sites ADD COLUMN published_version_id TEXT REFERENCES site_versions(id)");
+  if (siteCols.length && !siteCols.includes("negotiation_required")) db.exec("ALTER TABLE sites ADD COLUMN negotiation_required INTEGER NOT NULL DEFAULT 0 CHECK (negotiation_required IN (0,1))");
   const orderCols = (db.query("SELECT name FROM pragma_table_info('orders')").all() as Array<{ name: string }>).map((c) => c.name);
   if (orderCols.length) {
     if (!orderCols.includes("site_version_id")) db.exec("ALTER TABLE orders ADD COLUMN site_version_id TEXT REFERENCES site_versions(id)");

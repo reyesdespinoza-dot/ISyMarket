@@ -40,6 +40,10 @@ export const MAX_ITEMS = 30;
 export const MAX_QTY = 99;
 export const MAX_ORDER_CENTS = 5_000_000; // 50,000 MXN per order (operator ceiling, not a pey rule)
 export const ONLINE_ORDER_RESERVATION_TTL_MS = 15 * 60_000;
+// Hackatón §6: ventana que tiene el comprador para aceptar o rechazar el tiempo propuesto.
+export const NEGOTIATION_WINDOW_MS = 15 * 60_000;
+// Quick options for the merchant's time picker (custom values are validated 10..240 by the DB too).
+export const PREP_QUICK_OPTIONS = [10, 20, 30, 40, 50, 60] as const;
 
 function newOrderToken() {
   return "ord_tok_" + Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("base64url");
@@ -90,6 +94,8 @@ function publicView(db: DB, o: Record<string, any>) {
     due_at: o.due_at ?? null,
     reservation_expires_at: o.reservation_expires_at ?? null,
     status: o.status,
+    negotiation: negotiationSnapshot(db, o.id),
+    fulfillment: (db.query("SELECT status FROM order_fulfillment WHERE order_id = ?").get(o.id) as { status: string } | null)?.status ?? null,
     created_at: o.created_at,
     payment: pay ? { ...pay, live: pay.live === 1, settlement: tx } : null,
   };
@@ -99,6 +105,37 @@ function siteForOrders(db: DB, slug: string) {
   const s = db.query("SELECT id, slug, provider_id, status, spec, published_version_id FROM sites WHERE slug = ?").get(slug) as Record<string, any> | null;
   if (!s || s.status !== "PUBLISHED" || !s.published_version_id) throw notFound("store not found");
   return s;
+}
+
+// ---- Hackatón: negociación de tiempo (Pide. Acuerda. Paga. Recoge.) -------------------------
+// Opt-in per store (sites.negotiation_required). Pure reads use negotiationSnapshot; anything
+// that writes persistence for expired proposals goes through expireStaleNegotiation*InTx.
+
+function siteNegotiationRequired(db: DB, siteId: string): boolean {
+  const s = db.query("SELECT negotiation_required FROM sites WHERE id = ?").get(siteId) as { negotiation_required: number } | null;
+  return s?.negotiation_required === 1;
+}
+
+/** Pure view of the order's negotiation row. A PROPOSED window past its time reads as EXPIRED. */
+function negotiationSnapshot(db: DB, orderId: string) {
+  const n = db.query("SELECT status, prep_minutes, proposed_at, expires_at, answered_at FROM order_negotiations WHERE order_id = ?").get(orderId) as
+    | { status: string; prep_minutes: number; proposed_at: string; expires_at: string; answered_at: string | null }
+    | null;
+  if (!n) return null;
+  const status = n.status === "PROPOSED" && Date.parse(n.expires_at) <= Date.now() ? "EXPIRED" : n.status;
+  return { status, prep_minutes: n.prep_minutes, proposed_at: n.proposed_at, expires_at: n.expires_at, answered_at: n.answered_at ?? null };
+}
+
+/** Persist the lazy expiry of a PROPOSED window. Runs inside the caller's transaction. */
+function expireStaleNegotiationInTx(db: DB, orderId: string) {
+  const n = db.query("SELECT expires_at FROM order_negotiations WHERE order_id = ? AND status = 'PROPOSED'").get(orderId) as { expires_at: string } | null;
+  if (!n) return;
+  const now = nowIso();
+  const o = db.query("SELECT status FROM orders WHERE id = ?").get(orderId) as { status: string } | null;
+  if (Date.parse(n.expires_at) <= Date.parse(now) || (o && o.status !== "OPEN")) {
+    db.query("UPDATE order_negotiations SET status = 'EXPIRED' WHERE order_id = ? AND status = 'PROPOSED'").run(orderId);
+    appendEvent(db, { actor: "system", type: "order.time_expired", entity: "order", entityId: orderId, data: { expires_at: n.expires_at } });
+  }
 }
 
 type CatalogItem = {
@@ -368,7 +405,16 @@ export function listSiteOrders(db: DB, p: Principal, siteId: string) {
   requireScope(p, "site:read");
   const s = db.query("SELECT provider_id FROM sites WHERE id = ?").get(siteId) as { provider_id: string } | null;
   if (!s || !actsForProvider(db, p, s.provider_id)) throw notFound("site not found");
-  return db.query("SELECT id, channel, total_cents, concept, status, customer_id, due_at, created_at FROM orders WHERE site_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 200").all(siteId);
+  return db
+    .query(
+      `SELECT o.id, o.channel, o.total_cents, o.concept, o.status, o.customer_id, o.due_at, o.created_at,
+              n.status AS negotiation_status, n.prep_minutes, f.status AS fulfillment_status
+       FROM orders o
+       LEFT JOIN order_negotiations n ON n.order_id = o.id
+       LEFT JOIN order_fulfillment f ON f.order_id = o.id
+       WHERE o.site_id = ? ORDER BY o.created_at DESC, o.rowid DESC LIMIT 200`,
+    )
+    .all(siteId);
 }
 
 function merchantRoute(db: DB, cfg: PaymentsConfig, siteId: string): { route: "OWN_ACCOUNT" | "PLATFORM_5_4"; bankAccountId?: string } {
@@ -438,12 +484,21 @@ function expireStaleOnlineOrdersInTx(db: DB, siteId: string) {
     )
     .all(siteId, now) as Array<{ id: string }>;
   for (const o of stale) expireOnlineOrderIfDueInTx(db, o.id, now);
+  // Hackatón: propuestas vencidas (ventana de 15 min) o huérfanas (pedido ya cerrado) expiran aquí.
+  const staleNeg = db
+    .query(
+      `SELECT n.order_id FROM order_negotiations n JOIN orders o ON o.id = n.order_id
+       WHERE o.site_id = ? AND n.status = 'PROPOSED' AND (n.expires_at <= ? OR o.status != 'OPEN')`,
+    )
+    .all(siteId, now) as Array<{ order_id: string }>;
+  for (const r of staleNeg) expireStaleNegotiationInTx(db, r.order_id);
 }
 
 function expireStaleOrderPayments(db: DB, orderId: string) {
   const now = nowIso();
   expireStaleOrderPaymentRowsInTx(db, orderId, now);
   expireOnlineOrderIfDueInTx(db, orderId, now);
+  expireStaleNegotiationInTx(db, orderId);
 }
 
 function requireClient(cfg: PaymentsConfig): PeyClient {
@@ -479,6 +534,13 @@ export async function payOrder(db: DB, cfg: PaymentsConfig, urls: CommerceUrls, 
     // Return a closed marker so expiry commits before the API raises the state conflict outside
     // this transaction. Throwing here would roll back the inventory release.
     if (o.status !== "OPEN") return { closed: String(o.status) };
+    // Hackatón §6D: en tiendas con negociación prendida, el cobro sólo existe DESPUÉS de que el
+    // comprador aceptó el tiempo propuesto. Antes de eso no hay QR, ni push, ni link — nada.
+    if (o.channel === "ONLINE" && siteNegotiationRequired(db, o.site_id)) {
+      expireStaleNegotiationInTx(db, orderId);
+      const neg = db.query("SELECT status FROM order_negotiations WHERE order_id = ?").get(orderId) as { status: string } | null;
+      if (!neg || neg.status !== "ACCEPTED") return { blocked: "NEGOTIATION_REQUIRED" };
+    }
     // Abono (compose FASE 2): the charge amount is chosen against the outstanding balance, never
     // against the order total. Default = everything she still owes; the server caps it there.
     const remaining = o.total_cents - (o.paid_cents || 0);
@@ -522,6 +584,7 @@ export async function payOrder(db: DB, cfg: PaymentsConfig, urls: CommerceUrls, 
   }).immediate();
 
   if ("closed" in created) throw conflict(`order is ${created.closed}`, created.closed === "PAID" ? "ALREADY_PAID" : "INVALID_STATE");
+  if ("blocked" in created) throw conflict("el comprador debe aceptar el tiempo de preparación antes de que exista un cobro", "NEGOTIATION_REQUIRED");
   if ("existing" in created) return getOrder(db, orderId, who);
 
   const metadata = { order_payment_id: created.id, order_id: orderId };
@@ -806,6 +869,122 @@ export function cancelOrder(db: DB, p: Principal, orderId: string) {
     reverseOrderEntriesInTx(db, o.site_id, siteRow.provider_id, orderId, p.userId);
     appendEvent(db, { actor: p.userId, type: "order.cancelled", entity: "order", entityId: orderId });
     return getOrder(db, orderId, { principal: p });
+  }).immediate();
+}
+
+// ---- Hackatón §6: solicitud -> tiempo propuesto -> aceptar/rechazar -> cobro ------------------
+
+/**
+ * El comerciante propone un tiempo de preparación para un pedido ONLINE abierto.
+ * El comprador tiene NEGOTIATION_WINDOW_MS para responder; la propuesta no mueve dinero.
+ * La ventana vive dentro de la retención de inventario: se estira para que la respuesta
+ * no muera antes de que el comprador conteste.
+ */
+export function proposeOrderTime(db: DB, p: Principal, orderId: string, body: Record<string, unknown>) {
+  requireScope(p, "site:write");
+  const minutes = body.prep_minutes;
+  if (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 10 || minutes > 240) {
+    throw invalid(`prep_minutes debe ser un entero 10..240 (rápidos: ${PREP_QUICK_OPTIONS.join(", ")})`);
+  }
+  return db.transaction(() => {
+    const o = loadOrder(db, orderId);
+    if (canSee(db, o, { principal: p }) !== "MERCHANT") throw notFound("order not found");
+    if (o.channel !== "ONLINE") throw conflict("la venta en mostrador es cara a cara: no negocia tiempo de preparación", "INVALID_STATE");
+    if (o.status !== "OPEN") throw conflict(`el pedido está ${o.status}`, "INVALID_STATE");
+    expireStaleNegotiationInTx(db, orderId);
+    const cur = db.query("SELECT status FROM order_negotiations WHERE order_id = ?").get(orderId) as { status: string } | null;
+    if (cur?.status === "PROPOSED") throw conflict("ya hay una propuesta esperando la respuesta del comprador", "INVALID_STATE");
+    if (cur?.status === "ACCEPTED") throw conflict("el comprador ya aceptó un tiempo; cobra o prepara el pedido", "INVALID_STATE");
+    const now = nowIso();
+    const expires = new Date(Date.now() + NEGOTIATION_WINDOW_MS).toISOString();
+    db.query(
+      `INSERT INTO order_negotiations (order_id, status, prep_minutes, proposed_by, proposed_at, expires_at) VALUES (?, 'PROPOSED', ?, ?, ?, ?)
+       ON CONFLICT(order_id) DO UPDATE SET status = 'PROPOSED', prep_minutes = excluded.prep_minutes,
+         proposed_by = excluded.proposed_by, proposed_at = excluded.proposed_at, expires_at = excluded.expires_at, answered_at = NULL`,
+    ).run(orderId, minutes, p.userId, now, expires);
+    // The answer window must fit inside the buyer's inventory hold, or acceptance could die with the hold.
+    const hold = new Date(Date.parse(expires) + 60_000).toISOString();
+    if (!o.reservation_expires_at || Date.parse(hold) > Date.parse(o.reservation_expires_at)) {
+      db.query("UPDATE orders SET reservation_expires_at = ?, updated_at = ? WHERE id = ? AND status = 'OPEN'").run(hold, now, orderId);
+      extendOnlineOrderReservationInTx(db, orderId, hold);
+    }
+    appendEvent(db, { actor: p.userId, type: "order.time_proposed", entity: "order", entityId: orderId, data: { prep_minutes: minutes, expires_at: expires } });
+    return { order_id: orderId, ...negotiationSnapshot(db, orderId)! };
+  }).immediate();
+}
+
+/**
+ * El comprador responde la propuesta (§6C). Aceptar habilita el cobro; rechazar termina la
+ * solicitud SIN dinero: el pedido se cancela, el inventario se libera y el comerciante queda
+ * notificado de la operación no concretada. Sólo el token del pedido (BUYER) responde.
+ */
+export function answerOrderProposal(db: DB, orderId: string, who: { token?: string | null; principal?: Principal | null }, body: Record<string, unknown>) {
+  const accept = body.accept;
+  if (typeof accept !== "boolean") throw invalid("accept debe ser true o false");
+  return db.transaction(() => {
+    const o = loadOrder(db, orderId);
+    const role = canSee(db, o, who);
+    if (!role) throw notFound("order not found");
+    if (role !== "BUYER") throw forbidden("sólo el comprador puede aceptar o rechazar el tiempo propuesto");
+    if (o.status !== "OPEN") throw conflict(`el pedido está ${o.status}`, "INVALID_STATE");
+    // Double-guard: with the payOrder gate this cannot exist, but a settlement can never be
+    // contradicted by a negotiation answer.
+    const live = db.query("SELECT 1 FROM order_payments WHERE order_id = ? AND status IN ('AWAITING_BANK','CONFIRMED')").get(orderId);
+    if (live) throw conflict("hay un cobro en curso para este pedido", "INVALID_STATE");
+    const neg = db.query("SELECT * FROM order_negotiations WHERE order_id = ?").get(orderId) as
+      | { status: string; expires_at: string }
+      | null;
+    if (!neg || neg.status !== "PROPOSED") throw conflict("no hay una propuesta viva que responder", "INVALID_STATE");
+    const now = nowIso();
+    if (Date.parse(neg.expires_at) <= Date.parse(now)) {
+      // No write here: a throw inside this transaction would roll it back. The site-wide sweeper
+      // (expireStaleOnlineOrdersInTx) persists EXPIRED; negotiationSnapshot already reports it.
+      throw conflict("la propuesta ya expiró", "PROPOSAL_EXPIRED");
+    }
+    if (accept) {
+      db.query("UPDATE order_negotiations SET status = 'ACCEPTED', answered_at = ? WHERE order_id = ? AND status = 'PROPOSED'").run(now, orderId);
+      appendEvent(db, { actor: "buyer", type: "order.time_accepted", entity: "order", entityId: orderId });
+      return getOrder(db, orderId, who);
+    }
+    db.query("UPDATE order_negotiations SET status = 'REJECTED', answered_at = ? WHERE order_id = ? AND status = 'PROPOSED'").run(now, orderId);
+    db.query("UPDATE orders SET status = 'CANCELLED', updated_at = ? WHERE id = ? AND status = 'OPEN'").run(now, orderId);
+    const siteRow = db.query("SELECT provider_id FROM sites WHERE id = ?").get(o.site_id) as { provider_id: string };
+    releaseOrderInventoryInTx(db, o.site_id, orderId, "buyer");
+    reverseOrderEntriesInTx(db, o.site_id, siteRow.provider_id, orderId, "buyer");
+    appendEvent(db, { actor: "buyer", type: "order.time_rejected", entity: "order", entityId: orderId, data: { not_concluded: true } });
+    return getOrder(db, orderId, who);
+  }).immediate();
+}
+
+/**
+ * §6E: preparación y entrega. El comerciante mueve un pedido PAGADO por los estados físicos
+ * PREPARING -> READY -> DELIVERED (idempotentes, sin brincos: no se entrega lo no listado).
+ * Nunca contradice el dinero: orders.status queda intocado.
+ */
+export function setOrderFulfillment(db: DB, p: Principal, orderId: string, body: Record<string, unknown>) {
+  requireScope(p, "site:write");
+  const status = String(body.status ?? "");
+  if (status !== "PREPARING" && status !== "READY" && status !== "DELIVERED") throw invalid("status debe ser PREPARING, READY o DELIVERED");
+  return db.transaction(() => {
+    const o = loadOrder(db, orderId);
+    if (canSee(db, o, { principal: p }) !== "MERCHANT") throw notFound("order not found");
+    if (o.status !== "PAID") throw conflict("sólo los pedidos con pago confirmado se preparan o entregan", "INVALID_STATE");
+    const cur = db.query("SELECT status FROM order_fulfillment WHERE order_id = ?").get(orderId) as { status: string } | null;
+    if (cur) {
+      if (cur.status === status) return { order_id: orderId, status, unchanged: true }; // idempotente
+      if (cur.status === "DELIVERED") throw conflict("el pedido ya fue entregado", "INVALID_STATE");
+      if (status === "DELIVERED" && cur.status !== "READY") throw conflict("marca el pedido como LISTO antes de entregarlo", "INVALID_STATE");
+      if (status === "READY" && cur.status !== "PREPARING") throw conflict("el pedido ya está listo", "INVALID_STATE");
+    } else if (status !== "PREPARING") {
+      throw conflict("empieza la preparación antes de marcar el pedido", "INVALID_STATE");
+    }
+    const now = nowIso();
+    db.query(
+      `INSERT INTO order_fulfillment (order_id, status, set_by, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(order_id) DO UPDATE SET status = excluded.status, set_by = excluded.set_by, updated_at = excluded.updated_at`,
+    ).run(orderId, status, p.userId, now);
+    appendEvent(db, { actor: p.userId, type: "order.fulfillment_updated", entity: "order", entityId: orderId, data: { status, previous: cur?.status ?? null } });
+    return { order_id: orderId, status, previous: cur?.status ?? null };
   }).immediate();
 }
 
