@@ -625,6 +625,7 @@ dialog.confirm .actions { display: flex; justify-content: flex-end; gap: var(--s
   font-size: .95rem;
 }
 .im-btn-link { min-height: 36px; padding: 4px 10px; font-weight: 600; font-size: .88rem; border-radius: var(--r-pill); color: var(--acc-ink); }
+@media (pointer: coarse) { .im-btn-link { min-height: var(--hit); } } /* the early coarse rule loses to this one by source order */
 .im-btn-link:hover { background: var(--acc-soft); color: var(--acc-strong); }
 .im-hero-sub-row {
   display: flex;
@@ -1127,6 +1128,8 @@ html.im-scroll-reveal .im-reveal.is-in {
 .dash-card p { margin: 0; color: var(--ink-2); font-size: var(--t-sm); }
 .dash-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-3); flex-wrap: wrap; }
 .dash-card-head .ghost { min-height: 32px; padding: 0 var(--s-2); font-size: var(--t-sm); }
+/* Touch: the compact card links must still be a full finger target (WCAG 2.5.5 / Apple HIG 44px). */
+@media (pointer: coarse) { .dash-card-head .ghost { min-height: var(--hit); } }
 .dash-next { background: var(--acc-soft); border-color: color-mix(in srgb, var(--acc) 26%, var(--line)); }
 .dash-next h2 { font-family: var(--font-display); font-size: var(--t-xl); }
 .dash-next .primary { justify-self: start; }

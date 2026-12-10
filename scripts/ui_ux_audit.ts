@@ -147,7 +147,7 @@ try {
     // dark only at mobile + desktop to bound runtime; tablet light only
     if (vp.id === "t768" && scheme === "dark") continue;
     const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, isMobile: vp.mobile, hasTouch: vp.mobile, colorScheme: scheme, locale: "es-MX", deviceScaleFactor: vp.mobile ? 2 : 1 });
-    if (s.as) { const auth = s.as; await ctx.addInitScript(([t, id, h]: [string, string, string]) => { localStorage.setItem("ism.accounts", JSON.stringify({ [h]: { token: t, id } })); localStorage.setItem("ism.current", h); }, [auth.token, auth.id, auth.handle] as [string, string, string]); }
+    if (s.as) { const auth = s.as; await ctx.addInitScript(([t, id, h]: [string, string, string]) => { try { localStorage.setItem("ism.accounts", JSON.stringify({ [h]: { token: t, id } })); localStorage.setItem("ism.current", h); } catch { /* sandboxed preview frame: storage blocked by design */ } }, [auth.token, auth.id, auth.handle] as [string, string, string]); }
     await ctx.addInitScript(INIT);
     const page = await ctx.newPage();
     const errors: string[] = []; let bytes = 0; const big: Record<string, number> = {};
@@ -185,7 +185,7 @@ try {
   // reduced motion: does any animation loop keep running?
   for (const s of surfaces.filter((x) => ["home_anon", "studio", "facil"].includes(x.id))) {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
-    if (s.as) { const auth = s.as; await ctx.addInitScript(([t, id, h]: [string, string, string]) => { localStorage.setItem("ism.accounts", JSON.stringify({ [h]: { token: t, id } })); localStorage.setItem("ism.current", h); }, [auth.token, auth.id, auth.handle] as [string, string, string]); }
+    if (s.as) { const auth = s.as; await ctx.addInitScript(([t, id, h]: [string, string, string]) => { try { localStorage.setItem("ism.accounts", JSON.stringify({ [h]: { token: t, id } })); localStorage.setItem("ism.current", h); } catch { /* sandboxed preview frame: storage blocked by design */ } }, [auth.token, auth.id, auth.handle] as [string, string, string]); }
     await ctx.addInitScript(INIT);
     const page = await ctx.newPage();
     await page.goto(base + s.path, { waitUntil: "networkidle" }); await page.waitForTimeout(800);

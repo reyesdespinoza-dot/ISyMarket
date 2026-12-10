@@ -134,7 +134,7 @@ function paintBell(res) {
   if (!notify.bell) return;
   fill(notify.bell,
     n ? h("button", { class: "bell ringing", "aria-label": `${n} solicitudes esperando respuesta`, onclick: run(async () => { for (const x of res.notifications.filter((x) => !x.read_at)) await api("POST", `/v1/sites/${notify.siteId}/notifications/${x.id}/read`).catch(() => {}); toast(n > 1 ? `${n} clientes esperando tu respuesta` : "Un cliente está esperando tu respuesta"); pollNow(); }) }, icon("bell"), h("b", {}, String(n)))
-      : h("span", { class: "bell quiet", "aria-label": "Sin solicitudes pendientes" }, icon("bell")),
+      : h("span", { class: "bell quiet", role: "img", "aria-label": "Sin solicitudes pendientes" }, icon("bell")),
     h("ul", { class: "bell-list" }, res.notifications.slice(0, 8).map((x) =>
       h("li", { class: "bell-item " + (x.status === "PENDING" && x.kind === "ORDER_REQUEST" ? "hot" : "") },
         h("b", {}, x.title), h("span", { class: "meta" }, when(x.created_at)), x.read_at ? null : h("span", { class: "dot" })))));
