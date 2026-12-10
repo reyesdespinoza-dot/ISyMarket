@@ -1066,6 +1066,7 @@ html.im-scroll-reveal .im-reveal.is-in {
   color: var(--mute);
 }
 .im-footer strong { color: var(--ink); }
+.im-footer-link { display: inline-flex; align-items: center; min-height: 44px; color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 
 @media (max-width: 980px) {
   .im-hero { grid-template-columns: 1fr; }

@@ -645,6 +645,7 @@ async function market() {
     h("footer", { class: "im-footer" },
       h("div", {}, h("strong", {}, "ISyMarket"), " · Plataforma abierta de comercio y mercado con cobro CoDi vía Pey."),
       h("div", { class: "im-footer-note" }, "ISyMarket es un proyecto independiente; no tiene afiliación oficial con Pey ni con Banxico y no custodia fondos."),
+      h("div", {}, h("a", { class: "im-footer-link", href: "/privacidad" }, "Aviso de privacidad")),
     ),
   );
   // El campo magnético («confeti» de guiones siguiendo el cursor) se retira de la

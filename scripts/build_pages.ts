@@ -38,9 +38,13 @@ const commonAssetRewrites = (s: string) =>
     .replaceAll('src="/tienda.js"', 'src="./tienda.js"')
     .replaceAll('href="/facil"', 'href="./facil.html"')
     .replaceAll('href="/studio"', 'href="./studio.html"')
+    .replaceAll('href="/privacidad"', 'href="./privacidad.html"')
+    .replaceAll('href="/privacidad.css"', 'href="./privacidad.css"')
     .replaceAll('href="/"', 'href="./"');
 
 // 1. HTML shells: rewrite paths + inject pages_demo_shim.js before module script
+// The privacy notice is static (no module script, no demo shim): only its paths are rewritten.
+rewriteFile("privacidad.html", commonAssetRewrites);
 for (const html of ["index.html", "facil.html", "studio.html", "tienda.html", "descubre.html"]) {
   rewriteFile(html, (s) =>
     commonAssetRewrites(s).replace(
@@ -51,7 +55,7 @@ for (const html of ["index.html", "facil.html", "studio.html", "tienda.html", "d
 }
 
 // 2. CSS files: rewrite @font-face paths
-for (const css of ["app.css", "facil.css", "studio.css", "tienda.css", "descubre.css"]) {
+for (const css of ["app.css", "facil.css", "studio.css", "tienda.css", "descubre.css", "privacidad.css"]) {
   rewriteFile(css, commonAssetRewrites);
 }
 
@@ -61,6 +65,7 @@ rewriteFile("app.js", (s) =>
     .replaceAll('href: "/facil"', 'href: "./facil.html"')
     .replaceAll('href: "/descubre"', 'href: "./descubre.html"')
     .replaceAll('href: "/studio"', 'href: "./studio.html"')
+    .replaceAll('href: "/privacidad"', 'href: "./privacidad.html"')
     .replaceAll('import("/showcase.js")', 'import("./showcase.js")'),
 );
 

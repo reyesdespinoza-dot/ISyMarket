@@ -17,10 +17,11 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/
 const report: Record<string, unknown> = {};
 let failed = false;
 try {
+  for (const [name, path] of [["landing", "/"], ["privacidad", "/privacidad"]] as const)
   for (const width of [320, 360, 390]) {
     const ctx = await browser.newContext({ viewport: { width, height: 800 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
     const page = await ctx.newPage();
-    await page.goto(base + "/");
+    await page.goto(base + path);
     await page.waitForLoadState("networkidle");
     const r = await page.evaluate(() => {
       const vw = document.documentElement.clientWidth;
@@ -43,7 +44,7 @@ try {
       }
       return { vw, sw, off: off.slice(0, 25) };
     });
-    report[`w${width}`] = r;
+    report[name === "landing" ? `w${width}` : `${name}_w${width}`] = r;
     if (r.sw > r.vw) failed = true;
     // Scroll through so scroll-reveal sections render before the full-page capture.
     await page.evaluate(async () => {
@@ -51,7 +52,7 @@ try {
       window.scrollTo(0, 0);
     });
     await page.waitForTimeout(400);
-    await page.screenshot({ path: join(out, `landing_${width}.png`), fullPage: true });
+    await page.screenshot({ path: join(out, `${name}_${width}.png`), fullPage: true });
     await ctx.close();
   }
 } finally {
