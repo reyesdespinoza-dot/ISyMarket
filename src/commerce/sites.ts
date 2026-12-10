@@ -7,6 +7,7 @@ import { BuildError, builderSocket, materializeSite } from "./build";
 import { HostingError, LocalHosting, type HostingProvider } from "./hosting";
 import { buildAppFiles, safeImageUrl, siteText, validateSpec, validSlug, type ProductRow, type ProductVariantGroup, type SiteSpec } from "./sitegen";
 import { assertVersionAssetsAllowed, validateImageBinary } from "./assets";
+import { assertNotProhibited } from "./taxonomy";
 import { assertSiteMediaCapacityInTx, consumeAiGenerationMediaInTx } from "./ai_generation";
 import {
   DOCUMENT_COMPILER_VERSION,
@@ -80,6 +81,7 @@ export function createSite(db: DB, p: Principal, body: Record<string, unknown>) 
   if (!providerId || !actsForProvider(db, p, providerId)) throw forbidden("you do not act for this provider");
   const slug = validSlug(body.slug);
   const spec = validateSpec(body);
+  assertNotProhibited(spec, "site");
   return db.transaction(() => {
     if (db.query("SELECT 1 FROM sites WHERE slug = ?").get(slug)) throw conflict("slug already taken", "SLUG_TAKEN");
     const id = newId("sit");
@@ -93,6 +95,7 @@ export function createSite(db: DB, p: Principal, body: Record<string, unknown>) 
 export function updateSite(db: DB, p: Principal, id: string, body: Record<string, unknown>) {
   requireScope(p, "site:write");
   const spec = validateSpec(body);
+  assertNotProhibited(spec, "site");
   return db.transaction(() => {
     const s = loadSite(db, id);
     requireOwner(db, p, s);
@@ -183,11 +186,15 @@ export function validateProducts(list: unknown) {
       return { label, options };
     });
     const shippable = o.shippable === undefined ? true : Boolean(o.shippable);
+    const name = t(o.name, "name", 80, 1);
+    const description = t(o.description, "description", 600);
+    const category = t(o.category, "category", 40);
+    assertNotProhibited([name, description, category], `products[${i}]`);
     return {
       sku,
-      name: t(o.name, "name", 80, 1),
-      description: t(o.description, "description", 600),
-      category: t(o.category, "category", 40),
+      name,
+      description,
+      category,
       price_cents: price,
       image_url: safeImageUrl(o.image_url, `products[${i}].image_url`),
       variants,

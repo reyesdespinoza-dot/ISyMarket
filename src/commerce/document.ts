@@ -1,4 +1,5 @@
 import { templateArtCss } from "./template-art";
+import { assertNotProhibited } from "./taxonomy";
 import { compileDesignLayer, compileFrameworkLayer, FRAMEWORK_REGISTRY, validateBuildMode, validateDesignLayer, type BuildMode, type DesignLayer } from "./design_engine";
 import { requireScope, type Principal } from "../core/auth";
 import { appendEvent } from "../core/audit";
@@ -675,8 +676,10 @@ export function applyOps(doc: DocumentIR, ops: unknown[]): { next: DocumentIR; d
         const item = Array.isArray(items) ? items[Number(faqField[1])] : null;
         if (found.node.type !== "faq" || !item || typeof item !== "object") throw invalid("FAQ item not found");
         item[faqField[2]!] = siteText(o.value, `ops[${idx}].value`, 600);
+        assertNotProhibited(item[faqField[2]!], `ops[${idx}]`);
       } else {
         found.node.props[field] = siteText(o.value, `ops[${idx}].value`, 1200);
+        assertNotProhibited(found.node.props[field], `ops[${idx}]`);
       }
       diff.push({ op: opName, target: `${nodeId}.${field}` });
     } else if (opName === "node.set_custom_html") {
