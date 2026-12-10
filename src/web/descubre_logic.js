@@ -67,7 +67,7 @@ export const WIZARD_QUESTIONS = [
   {
     id: "payments",
     title: "¿Cómo te pagan hoy?",
-    help: "Nada se configura aquí; es para saber cómo te presento.",
+    help: "Nada se configura aquí. Dato: con CoDi tus clientes te pagan desde la app de su banco, sin instalar nada (si su banco tiene CoDi).",
     kind: "multi",
     options: [
       { id: "efectivo", label: "Efectivo" },

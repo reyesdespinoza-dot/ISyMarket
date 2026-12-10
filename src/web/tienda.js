@@ -55,7 +55,7 @@ const validRemoteImage = (value) => typeof value === "string" && /^(\/media\/|ht
 const validQrImage = (value) => typeof value === "string" && /^(\/media\/|https?:\/\/|data:image\/(png|webp|svg\+xml);base64,[A-Za-z0-9+/=]+)$/.test(value) ? value : "";
 
 let config = { payments_mode: "off" };
-const PROMISE = "El dinero va de tu banco a la cuenta del negocio. ISyMarket no lo recibe ni lo guarda.";
+const PROMISE = "Pagas desde tu banco y Pey confirma el pago. ISyMarket no recibe ni guarda tu dinero.";
 
 /* ---------- shared chrome ---------------------------------------------------------------- */
 
@@ -351,7 +351,8 @@ function updateOrderLive(o) {
     expiry.textContent = e ? e.label() : "Sin fecha de vencimiento";
     const frame = document.querySelector(".qr-frame");
     if (frame && e && e.time <= Date.now()) {
-      frame.replaceWith(h("p", { class: "notice notice-warn" }, icon("alert"), h("div", {}, h("b", {}, "Este código QR ya venció."), " Genera uno nuevo para pagar.")));
+      document.querySelector(".qr-steps")?.remove();
+      frame.replaceWith(h("p", { class: "notice notice-warn" }, icon("alert"), h("div", {}, h("b", {}, "¿Se pasó el tiempo?"), " Este código ya venció. Generamos otro para el mismo pedido.")));
     }
   }
 }
@@ -687,8 +688,8 @@ async function orderPage(id, latest) {
           }));
           return button;
         };
-        const qr = withPayment(h("button", { type: "button", class: "choice choice-on" }, icon("qr"), h("span", { class: "choice-text" }, h("span", { class: "choice-title" }, "Pagar con CoDi"), h("span", { class: "choice-desc" }, "Muestra un código QR para escanear con tu app del banco"))), () => api("POST", `/v1/orders/${encodeURIComponent(id)}/pay`, { method: "QR" }, id));
-        const link = withPayment(h("button", { type: "button", class: "choice" }, icon("card"), h("span", { class: "choice-text" }, h("span", { class: "choice-title" }, "Pagar con tarjeta"), h("span", { class: "choice-desc" }, "Se abre el sitio seguro de pey"))), async () => { await api("POST", `/v1/orders/${encodeURIComponent(id)}/pay`, { method: "LINK" }, id); });
+        const qr = withPayment(h("button", { type: "button", class: "choice choice-on" }, icon("qr"), h("span", { class: "choice-text" }, h("span", { class: "choice-title" }, "Pagar con CoDi"), h("span", { class: "choice-desc" }, "Desde la app de tu banco, sin instalar nada"))), () => api("POST", `/v1/orders/${encodeURIComponent(id)}/pay`, { method: "QR" }, id));
+        const link = withPayment(h("button", { type: "button", class: "choice" }, icon("card"), h("span", { class: "choice-text" }, h("span", { class: "choice-title" }, "Pagar con tarjeta"), h("span", { class: "choice-desc" }, "Si tu banco no tiene CoDi. Se abre el sitio seguro de Pey"))), async () => { await api("POST", `/v1/orders/${encodeURIComponent(id)}/pay`, { method: "LINK" }, id); });
         parts.push(h("div", { class: "pay-choices" }, qr, link));
       }
     } else if (open) {
@@ -700,11 +701,14 @@ async function orderPage(id, latest) {
           h("p", { class: "qr-amount" }, mxn(o.total_cents)),
           h("div", { class: "qr-frame" }, h("img", { class: "qr", src: p.qr_image, alt: `Código QR CoDi de ${o.store.name} por ${mxn(o.total_cents)}` })),
           h("p", { id: "qr-expiry", class: "qr-expiry", "aria-live": "polite" }, expiry ? expiry.label() : "Sin fecha de vencimiento"),
-          h("p", { class: "qr-state" }, "Verificando el pago con pey cada pocos segundos. No cierres esta página."),
-          h("p", { class: "qr-where" }, PROMISE)));
+          h("ol", { class: "qr-steps", "aria-label": "Cómo pagar" },
+            h("li", {}, "Abre la app de tu banco."),
+            h("li", {}, "Busca CoDi y escanea este código."),
+            h("li", {}, "Confirma el pago. Aquí lo verás confirmado.")),
+          h("p", { class: "qr-state" }, "No necesitas cuenta en ISyMarket. Revisamos el pago con Pey cada pocos segundos; no cierres esta página.")));
       }
       if (p.method === "QR" && dead) {
-        parts.push(h("div", { class: "notice notice-warn" }, icon("alert"), h("div", {}, h("b", {}, "Este código QR ya venció."), " Ningún banco puede cobrarlo. Genera uno nuevo para pagar el pedido.")));
+        parts.push(h("div", { class: "notice notice-warn" }, icon("alert"), h("div", {}, h("b", {}, "¿Se pasó el tiempo?"), " Este código ya venció y ningún banco puede cobrarlo. Generamos otro para el mismo pedido.")));
         parts.push(h("button", { type: "button", class: "primary", onclick: safe(async (e) => { setBusy(e.currentTarget, true); try { await api("POST", `/v1/orders/${encodeURIComponent(id)}/pay`, { method: "QR" }, id); await orderPage(id); } finally { setBusy(e.currentTarget, false); } }) }, "Generar un código nuevo"));
       }
       if (p.method === "PN") parts.push(h("p", {}, "Te mandamos una solicitud de cobro CoDi a tu celular. Ábrela en la app de tu banco y apruébala."), h("p", { class: "qr-where" }, PROMISE));
@@ -715,9 +719,9 @@ async function orderPage(id, latest) {
       }
       if (!p.live) {
         parts.push(h("div", { class: "notice notice-warn" }, icon("alert"), h("div", {}, h("b", {}, "Modo prueba."), " Este pago es simulado: ningún banco cobra de verdad.")));
-        parts.push(h("button", { type: "button", onclick: safe(async (e) => { setBusy(e.currentTarget, true); try { await api("POST", `/v1/dev/fixture/orders/${encodeURIComponent(id)}/pay`, {}, id); await orderPage(id); } finally { setBusy(e.currentTarget, false); } }) }, "Simular pago (fixture)"));
+        parts.push(h("button", { type: "button", onclick: safe(async (e) => { setBusy(e.currentTarget, true); try { await api("POST", `/v1/dev/fixture/orders/${encodeURIComponent(id)}/pay`, {}, id); await orderPage(id); } finally { setBusy(e.currentTarget, false); } }) }, "Simular pago (modo prueba)"));
       }
-      parts.push(h("button", { type: "button", class: "ghost", onclick: safe(async (e) => { setBusy(e.currentTarget, true); try { await api("POST", `/v1/orders/${encodeURIComponent(id)}/refresh`, {}, id); await orderPage(id); } finally { setBusy(e.currentTarget, false); } }) }, "Ya pagué: verificar con pey"));
+      parts.push(h("button", { type: "button", class: "ghost", onclick: safe(async (e) => { setBusy(e.currentTarget, true); try { await api("POST", `/v1/orders/${encodeURIComponent(id)}/refresh`, {}, id); await orderPage(id); } finally { setBusy(e.currentTarget, false); } }) }, "Ya pagué: verificar con Pey"));
     }
   } else if (o.status === "CANCELLED") {
     parts.push(h("div", { class: "notice notice-info" }, icon("alert"), h("div", {}, h("b", {}, "Este pedido se canceló."), " No se cobró nada. Puedes hacer un pedido nuevo cuando quieras.")));

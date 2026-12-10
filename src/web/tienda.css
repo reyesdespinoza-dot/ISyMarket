@@ -133,6 +133,9 @@ body.shop button:disabled:not([aria-busy="true"]):hover { border-color: var(--li
 .qr-frame img.qr { box-sizing: border-box; display: block; width: 100%; height: 100%; margin: 0; padding: var(--s-3); border: 1px solid var(--line-strong); border-radius: var(--r-md); background: #fff; object-fit: contain; }
 .qr-expiry { margin: 0; font-size: var(--t-sm); font-weight: 600; color: var(--ink-2); font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; min-height: 1.5em; line-height: 1.5; }
 .qr-state { margin: 0; font-size: var(--t-sm); color: var(--ink-2); max-width: 66ch; }
+.qr-steps { margin: var(--s-1) 0 0; padding: 0; list-style: none; counter-reset: qr; display: grid; gap: 6px; text-align: left; font-size: var(--t-sm); color: var(--ink); }
+.qr-steps li { counter-increment: qr; display: grid; grid-template-columns: 24px 1fr; align-items: center; gap: 10px; }
+.qr-steps li::before { content: counter(qr); display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--acc, #0d5c50); color: #fff; font-weight: 700; font-size: 12px; font-variant-numeric: tabular-nums; }
 .qr-where { justify-self: center; margin: var(--s-3) 0 0; font-size: var(--t-sm); color: var(--ink-2); max-width: 56ch; text-align: left; text-wrap: pretty; }
 
 /* ---------- order status */
