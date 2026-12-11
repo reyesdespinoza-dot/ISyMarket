@@ -57,7 +57,7 @@ function parseVariants(raw: unknown): ProductVariantGroup[] {
 
 function products(db: DB, siteId: string, onlyActive = true): ProductRow[] {
   const rows = db
-    .query(`SELECT sku, name, description, category, price_cents, image_url, variants, shippable FROM site_products WHERE site_id = ? ${onlyActive ? "AND active = 1" : ""} ORDER BY position, sku`)
+    .query(`SELECT sku, name, description, category, price_cents, image_url, variants, shippable, kind, condition FROM site_products WHERE site_id = ? ${onlyActive ? "AND active = 1" : ""} ORDER BY position, sku`)
     .all(siteId) as Array<Record<string, any>>;
   return rows.map((r) => {
     const v = parseVariants(r.variants);
@@ -71,6 +71,8 @@ function products(db: DB, siteId: string, onlyActive = true): ProductRow[] {
     };
     if (v.length) out.variants = v;
     if (r.shippable === 0) out.shippable = false;
+    if (r.kind === "SERVICE") out.kind = "SERVICE";
+    if (r.condition === "USED") out.condition = "USED";
     return out;
   });
 }
@@ -186,6 +188,13 @@ export function validateProducts(list: unknown) {
       return { label, options };
     });
     const shippable = o.shippable === undefined ? true : Boolean(o.shippable);
+    const kindRaw = o.kind ?? "PRODUCT";
+    if (kindRaw !== "PRODUCT" && kindRaw !== "SERVICE") throw invalid(`products[${i}].kind must be PRODUCT or SERVICE`);
+    const condRaw = o.condition ?? null;
+    if (condRaw !== null && condRaw !== "NEW" && condRaw !== "USED") throw invalid(`products[${i}].condition must be NEW or USED`);
+    if (kindRaw === "SERVICE" && condRaw !== null) throw invalid(`products[${i}].condition: a service has no condition (new/used applies only to products)`);
+    const kind = kindRaw as "PRODUCT" | "SERVICE";
+    const condition = kind === "PRODUCT" && condRaw === "USED" ? "USED" : null;
     const name = t(o.name, "name", 80, 1);
     const description = t(o.description, "description", 600);
     const category = t(o.category, "category", 40);
@@ -199,6 +208,8 @@ export function validateProducts(list: unknown) {
       image_url: safeImageUrl(o.image_url, `products[${i}].image_url`),
       variants,
       shippable,
+      kind,
+      condition,
     };
   });
 }
@@ -214,12 +225,13 @@ export function setProducts(db: DB, p: Principal, id: string, body: Record<strin
     db.query("UPDATE site_products SET active = 0, updated_at = ? WHERE site_id = ?").run(now, id);
     for (const [pos, r] of rows.entries()) {
       db.query(
-        `INSERT INTO site_products (id, site_id, sku, name, description, category, price_cents, image_url, variants, shippable, active, position, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?)
+        `INSERT INTO site_products (id, site_id, sku, name, description, category, price_cents, image_url, variants, shippable, kind, condition, active, position, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)
          ON CONFLICT (site_id, sku) DO UPDATE SET name = excluded.name, description = excluded.description, category = excluded.category,
            price_cents = excluded.price_cents, image_url = excluded.image_url, variants = excluded.variants, shippable = excluded.shippable,
+           kind = excluded.kind, condition = excluded.condition,
            active = 1, position = excluded.position, updated_at = excluded.updated_at`,
-      ).run(newId("prd"), id, r.sku, r.name, r.description, r.category, r.price_cents, r.image_url, JSON.stringify(r.variants), r.shippable ? 1 : 0, pos, now, now);
+      ).run(newId("prd"), id, r.sku, r.name, r.description, r.category, r.price_cents, r.image_url, JSON.stringify(r.variants), r.shippable ? 1 : 0, r.kind, r.condition, pos, now, now);
       // Keep existing merchant_offers synchronized bidirectionally without wiping inventory or COGS history.
       db.query(
         `UPDATE merchant_offers SET name = ?, description = ?, category = ?, price_cents = ?, image_url = ?, available = 1, revision = revision + 1, updated_at = ?

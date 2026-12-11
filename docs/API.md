@@ -67,7 +67,7 @@ las comprobaciones de lectura para conservar el flujo de los agentes que editan 
 | `POST /v1/sites` ★ | sí | `site:write` | `{provider_id, slug, name, tagline, about, theme, accent, contact{whatsapp?,email?,address?}, faq[]}`; texto con `<!--` o `javascript:` rechazado; slugs reservados |
 | `GET /v1/sites` · `GET /v1/sites/:id` | sí | `site:read` | sólo sitios de proveedores que operas; incluye archivos publicados con sha256 |
 | `POST /v1/sites/:id/spec` ★ | sí | `site:write` | reemplaza el `SiteSpec` (borrador) |
-| `POST /v1/sites/:id/products` ★ | sí | `site:write` | `{products:[{sku,name,price_cents,category?,description?,image_url? (https)}]}` |
+| `POST /v1/sites/:id/products` ★ | sí | `site:write` | `{products:[{sku,name,price_cents,category?,description?,image_url? (https), variants?, shippable?, kind? (PRODUCT\|SERVICE), condition? (NEW\|USED; solo PRODUCT)}]}` |
 | `POST /v1/sites/:id/versions` ★ | sí | `site:write` | construye el borrador (spec + productos activos) como **versión inmutable** ⇒ `{id, n, build_sha256, preview_url, preview_expires_at}`; el token de preview se muestra una vez (24 h). Un agente ligado puede construir, no publicar |
 | `GET /v1/sites/:id/versions` · `GET /v1/sites/:id/deploys` | sí | `site:read` | historial; `live` marca la versión publicada |
 | `POST /v1/sites/:id/versions/:vid/preview` | sí | `site:write` | nuevo enlace de preview para una versión existente |

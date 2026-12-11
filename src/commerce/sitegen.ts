@@ -64,6 +64,10 @@ export interface ProductRow {
   image_url: string;
   variants?: ProductVariantGroup[];
   shippable?: boolean;
+  /** Absent = PRODUCT. Services carry no condition (and no stock). */
+  kind?: "SERVICE";
+  /** Absent = new / not stated. Only products can be USED. */
+  condition?: "USED";
 }
 
 /**
@@ -263,7 +267,8 @@ export function buildAppFiles(slug: string, spec: SiteSpec, products: ProductRow
             ? " · " + p.variants.map((v) => `${v.label}: ${v.options.join(" / ")}`).join(" · ")
             : "";
           const shipHint = p.shippable === false ? " · Solo en tienda" : "";
-          const fullDesc = `${p.description}${variantHint}${shipHint}`.trim();
+          const kindHint = p.kind === "SERVICE" ? " · Servicio" : p.condition === "USED" ? " · Usado" : "";
+          const fullDesc = `${p.description}${variantHint}${shipHint}${kindHint}`.trim();
           return {
             id: p.sku, name: p.name, price: p.price_cents / 100, currency: "MXN", category: p.category || "General",
             image: safeImageUrl(p.image_url, `products[${i}].image_url`), short_description: fullDesc.slice(0, 160), description: fullDesc,

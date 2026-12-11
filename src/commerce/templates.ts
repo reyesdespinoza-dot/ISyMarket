@@ -663,7 +663,7 @@ export function previewTemplateForSite(
     if (!s || !actsForProvider(db, p, s.provider_id)) throw notFound("site not found");
     const spec = JSON.parse(s.spec) as SiteSpec;
     const prods = db
-      .query("SELECT sku, name, description, category, price_cents, image_url, variants, shippable FROM site_products WHERE site_id = ? AND active = 1 ORDER BY position, sku")
+      .query("SELECT sku, name, description, category, price_cents, image_url, variants, shippable, kind, condition FROM site_products WHERE site_id = ? AND active = 1 ORDER BY position, sku")
       .all(siteId) as Array<Record<string, any>>;
     override = {
       spec,
@@ -676,6 +676,8 @@ export function previewTemplateForSite(
         image_url: r.image_url,
         ...(r.variants && r.variants !== "[]" ? { variants: JSON.parse(r.variants) } : {}),
         ...(r.shippable === 0 ? { shippable: false } : {}),
+        ...(r.kind === "SERVICE" ? { kind: "SERVICE" as const } : {}),
+        ...(r.condition === "USED" ? { condition: "USED" as const } : {}),
       })),
       orderPath: orderPathFor(s.slug, publicUrl),
     };
