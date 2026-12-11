@@ -37,6 +37,17 @@ Los datos editables se corrigen directamente en el resumen, incluida la ubicaci�
 
 El resumen usa un diseño legible y uniforme de ISyMarket en móvil y escritorio. Se retiran «Se ve», «Empieza con», «Lo primero» y «Prioridad». Una tienda nueva empieza con un catálogo vacío hasta recibir productos del comerciante. Al retomar un borrador existente se preservan sus productos, precios y configuración.
 
+## Ver la tienda, publicarla y editar después
+
+Una vez guardada la página, CoDIA dice y muestra «¡Ya quedó tu tienda! Está lista para que la veas. Mucho éxito con tu negocio». Abre la vista de esa tienda, con «Publicar mi tienda» cuando aún es un borrador. La publicación es una acción explícita desde esa vista y funciona antes de configurar fotos, catálogo y cobro. Una vez publicada, su dueño puede entrar a «Editar tienda». Los cambios posteriores se guardan como borrador antes de publicarse.
+
+La estructura de la vitrina es uniforme. ISyMarket elige la paleta según categoría y subcategoría, con una paleta neutra si el giro está en revisión.
+
+- **Fotos**. La portada y el perfil tienen controles propios. CoDIA propone un encuadre inicial. La persona puede ver el resultado, acercar, alejar, mover la imagen a ambos lados y hacia arriba o abajo, y restablecer el encuadre. Se aceptan JPG, PNG, WebP y HEIC/HEIF compatibles mediante conversión a un formato web. El archivo final respeta el límite de carga del proyecto de 5 MB.
+- **Guía para fotos**. El botón abre una guía breve con formatos, límite y medidas recomendadas. Portada de 1600 × 900, perfil de 512 × 512 y producto de 1200 × 1200. Recomienda luz natural, fondo limpio, enfoque y margen para recortar.
+- **Productos**. Edición de una ficha a la vez con foto, nombre, precio y tipo de oferta. Los productos habilitan stock y condición, nuevo o usado. Los servicios omiten esos campos. Una foto cargada desde el dispositivo se guarda directamente. También se puede guardar una ficha sin foto. Al editar se conservan las demás fichas y sus datos.
+- **Cobro**. Sustituye «Contacto y publicar» dentro de la edición. Muestra la configuración CoDi vía Pey y «Guardar». La demo autocompleta una cuenta sintética inequívocamente marcada, sin operaciones bancarias. El flujo real conserva su configuración y estado propios.
+
 ## Criterios de aceptación
 
 - Completar el recorrido con voz y también mediante teclado o toque. Editar una transcripción altera la confirmación siguiente.
@@ -45,3 +56,4 @@ El resumen usa un diseño legible y uniforme de ISyMarket en móvil y escritorio
 - Probar un eslogan propio, uno sugerido y la opción de seguir sin eslogan. Verificar que una tienda nueva tenga catálogo vacío y que las existentes conserven su catálogo.
 - Comprobar el resumen, la aprobación explícita antes de publicar, la recuperación de borradores anteriores y el estado real de cobros y Entrega local.
 - Editar nombre, eslogan, giro y ubicación desde el resumen. Probar correo inválido y teléfonos de nueve, diez y once dígitos. Verificar que el alta existente se retome en la misma cuenta.
+- Crear, ver y publicar la tienda desde su vista. Después abrir la edición y guardar una portada, un perfil y una foto de producto. Verificar una imagen HEIC real, el control de encuadre, el guardado sin URL externa, stock y condición de productos y cobro simulado.
