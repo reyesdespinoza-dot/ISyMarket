@@ -7,6 +7,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import { acceptFirstVisitNotice } from "./ui_accept_notice";
 import { openDb } from "../src/core/db";
 import { createApp } from "../src/api/server";
 import { FixturePeyClient } from "../src/payments/fixture_pey";
@@ -75,6 +76,7 @@ try {
   // 2. buy link (top navigation by user activation) -> store page
   await buy.click();
   await page.waitForURL(new RegExp(`/tienda/${slug}`));
+  await acceptFirstVisitNotice(page);
   await page.getByText("Taco al pastor").waitFor();
   await page.getByRole("button", { name: "Agregar Taco al pastor" }).click();
   await page.getByRole("button", { name: "Agregar Taco al pastor" }).click();
