@@ -129,8 +129,9 @@ export async function unlockAudio() {
     // Autoplay can leave resume() pending until a gesture. CoDIA still needs to
     // show the answer field when the browser blocks playback.
     let timeout;
+    const waitMs = navigator.userActivation?.hasBeenActive === false ? 500 : 2500;
     try {
-      await Promise.race([c.resume(), new Promise((resolve) => { timeout = setTimeout(resolve, 500); })]);
+      await Promise.race([c.resume(), new Promise((resolve) => { timeout = setTimeout(resolve, waitMs); })]);
     } catch {} finally {
       clearTimeout(timeout);
     }
