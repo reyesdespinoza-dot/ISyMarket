@@ -147,7 +147,8 @@ export const WORKBENCH_TOOLS: ToolDef[] = [
       "Replace the whole active product list. Each product: sku (A-Z a-z 0-9 _ -, <=32, unique), name (1-80), description (<=600), category (<=40), " +
       "price_cents (integer pesos x 100, 100..10000000), optional image_url (/media/... uploaded photo or approved https URL), " +
       "optional variants [{label, options[]}] (e.g. Presentación: ['En grano','Molido'] or Talla: ['25','26','27']), " +
-      "optional shippable (boolean, default true; set false for pickup-only items like hot drinks). " +
+      "optional shippable (boolean, default true; set false for pickup-only items like hot drinks), " +
+      "optional kind (PRODUCT default, or SERVICE), optional condition (NEW default or USED; products only, never for a SERVICE). " +
       "Products not listed are deactivated. Never invent prices: keep existing ones unless the merchant gave new ones.",
     parameters: obj({
       products: {
@@ -165,6 +166,8 @@ export const WORKBENCH_TOOLS: ToolDef[] = [
               items: obj({ label: { type: "string" }, options: { type: "array", items: { type: "string" } } }, ["label", "options"]),
             },
             shippable: { type: "boolean" },
+            kind: { type: "string", enum: ["PRODUCT", "SERVICE"] },
+            condition: { type: "string", enum: ["NEW", "USED"] },
           },
           ["sku", "name", "price_cents"],
         ),

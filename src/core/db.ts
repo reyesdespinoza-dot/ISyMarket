@@ -424,6 +424,9 @@ CREATE TABLE IF NOT EXISTS site_products (
   image_url   TEXT NOT NULL DEFAULT '',
   variants    TEXT NOT NULL DEFAULT '[]',
   shippable   INTEGER NOT NULL DEFAULT 1 CHECK (shippable IN (0,1)),
+  -- PRODUCT (default) or SERVICE; condition only applies to products (NULL = new / not stated).
+  kind        TEXT NOT NULL DEFAULT 'PRODUCT' CHECK (kind IN ('PRODUCT','SERVICE')),
+  condition   TEXT CHECK (condition IS NULL OR condition IN ('NEW','USED')),
   active      INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
   position    INTEGER NOT NULL DEFAULT 0,             -- order the merchant listed them in
   created_at  TEXT NOT NULL,
@@ -946,6 +949,8 @@ function migrate(db: DB) {
   if (prodCols.length) {
     if (!prodCols.includes("variants")) db.exec("ALTER TABLE site_products ADD COLUMN variants TEXT NOT NULL DEFAULT '[]'");
     if (!prodCols.includes("shippable")) db.exec("ALTER TABLE site_products ADD COLUMN shippable INTEGER NOT NULL DEFAULT 1");
+    if (!prodCols.includes("kind")) db.exec("ALTER TABLE site_products ADD COLUMN kind TEXT NOT NULL DEFAULT 'PRODUCT' CHECK (kind IN ('PRODUCT','SERVICE'))");
+    if (!prodCols.includes("condition")) db.exec("ALTER TABLE site_products ADD COLUMN condition TEXT CHECK (condition IS NULL OR condition IN ('NEW','USED'))");
   }
   const mediaCols = (db.query("SELECT name FROM pragma_table_info('site_media')").all() as Array<{ name: string }>).map((c) => c.name);
   if (mediaCols.length && !mediaCols.includes("role")) {
