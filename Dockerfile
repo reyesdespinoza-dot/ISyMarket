@@ -10,6 +10,7 @@ WORKDIR /app
 COPY package.json bun.lock tsconfig.json ./
 RUN bun install --frozen-lockfile --production --ignore-scripts
 COPY src ./src
+COPY templates ./templates
 COPY vendor ./vendor
 COPY builder ./builder
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=8787 ISYMARKET_DB=/data/isymarket.sqlite

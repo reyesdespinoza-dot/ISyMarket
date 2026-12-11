@@ -54,7 +54,7 @@ export const PREP_QUICK_OPTIONS = [10, 20, 30, 40, 50, 60] as const;
 function parseTipCents(raw: unknown): number {
   if (raw === null || raw === undefined || raw === "") return 0;
   if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0 || raw > MAX_ORDER_CENTS)
-    throw invalid("tip_cents must be an integer of cents between 0 and 500000");
+    throw invalid(`tip_cents must be an integer of cents between 0 and ${MAX_ORDER_CENTS}`);
   return raw;
 }
 
@@ -83,8 +83,13 @@ function publicView(db: DB, o: Record<string, any>) {
   const ver = o.site_version_id ? (db.query("SELECT n, spec FROM site_versions WHERE id = ?").get(o.site_version_id) as { n: number; spec: string } | null) : null;
   const storeName = (JSON.parse(ver?.spec ?? site.spec) as { name: string }).name;
   const pay = db
-    .query("SELECT id, method, status, amount_cents, qr_string, qr_image, link_url, expires_at, live, payout_route FROM order_payments WHERE order_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1")
-    .get(o.id) as Record<string, any> | null;
+    .query(
+      `SELECT p.id, p.method, p.status, p.amount_cents, p.qr_string, p.qr_image, p.link_url, p.expires_at, p.live, p.payout_route
+       FROM order_payments p
+       LEFT JOIN order_transactions t ON t.order_payment_id = p.id AND t.role = 'SETTLEMENT' AND ? = 'PAID'
+       WHERE p.order_id = ? ORDER BY t.rowid DESC, p.created_at DESC, p.rowid DESC LIMIT 1`,
+    )
+    .get(o.status, o.id) as Record<string, any> | null;
   const tx = pay ? (db.query("SELECT transaction_id, payment_method, amount_cents, date_paid FROM order_transactions WHERE order_payment_id = ? AND role = 'SETTLEMENT'").get(pay.id) as Record<string, any> | null) : null;
   return {
     id: o.id,
@@ -196,6 +201,11 @@ function normalizeRequestedItems(raw: unknown) {
   return rows;
 }
 
+function checkedOrderTotal(cents: number): number {
+  if (cents > MAX_ORDER_CENTS) throw invalid(`order total exceeds the per-order ceiling of ${MAX_ORDER_CENTS} cents`);
+  return cents;
+}
+
 function priceFromCatalog(catalog: CatalogItem[], raw: unknown) {
   const requested = normalizeRequestedItems(raw);
   const bySku = new Map(catalog.map((p) => [p.sku, p]));
@@ -219,8 +229,7 @@ function priceFromCatalog(catalog: CatalogItem[], raw: unknown) {
     currency: "MXN",
     ...(variant ? { variant } : {}),
   }));
-  const total = items.reduce((a, b) => a + b.line_cents, 0);
-  if (total > MAX_ORDER_CENTS) throw invalid("order total exceeds the per-order ceiling");
+  const total = checkedOrderTotal(items.reduce((a, b) => a + b.line_cents, 0));
   return { items, total, bySku };
 }
 
@@ -295,7 +304,7 @@ export function quoteOnlineOrder(db: DB, slug: string, body: Record<string, unkn
   const { shipping_cents, delivery } = computeDelivery(snap.spec.shipping, body.delivery, items, bySku, subtotal);
   const tax_cents = computeInclusiveTaxCents(items, offerTaxRatesBySku(db, s.id));
   const tip_cents = parseTipCents(body.tip_cents);
-  const total_cents = subtotal + shipping_cents + tip_cents;
+  const total_cents = checkedOrderTotal(subtotal + shipping_cents + tip_cents);
   return {
     slug: s.slug,
     site_version_id: snap.versionId,
@@ -331,8 +340,7 @@ export function createOnlineOrder(db: DB, slug: string, body: Record<string, unk
     const { shipping_cents, delivery } = computeDelivery(snap.spec.shipping, body.delivery, items, bySku, subtotal);
     const taxCents = computeInclusiveTaxCents(items, offerTaxRatesBySku(db, s.id));
     const tipCents = parseTipCents(body.tip_cents);
-    const total = subtotal + shipping_cents + tipCents;
-    if (total > MAX_ORDER_CENTS) throw invalid("order total exceeds the per-order ceiling");
+    const total = checkedOrderTotal(subtotal + shipping_cents + tipCents);
     const open = (db.query("SELECT COUNT(*) AS n FROM orders WHERE site_id = ? AND status = 'OPEN' AND created_at > ?").get(s.id, new Date(Date.now() - 3600_000).toISOString()) as { n: number }).n;
     if (open >= 500) throw new MarketError(429, "STORE_BUSY", "too many open orders for this store; try again later");
     const id = newId("ord");
@@ -453,7 +461,7 @@ function expireStaleOrderPaymentRowsInTx(db: DB, orderId: string, now: string) {
   const stale = db
     .query(
       `SELECT id FROM order_payments WHERE order_id = ? AND status IN ('REQUESTED','AWAITING_BANK','UNKNOWN','CREATING') AND expires_at < ?
-       AND NOT EXISTS (SELECT 1 FROM order_transactions t WHERE t.order_payment_id = order_payments.id)`,
+       AND NOT EXISTS (SELECT 1 FROM order_transactions t WHERE t.order_payment_id = order_payments.id AND t.role = 'SETTLEMENT')`,
     )
     .all(orderId, now) as Array<{ id: string }>;
   for (const s of stale) {
@@ -865,10 +873,17 @@ export async function handleCommerceEvent(
 }
 
 /** Buyer or merchant asks the server to re-check pey (lost webhook). Never trusts the caller's word. */
-export async function refreshOrder(db: DB, cfg: PaymentsConfig, orderId: string, who: { token?: string | null; principal?: Principal | null }) {
+export async function refreshOrder(db: DB, cfg: PaymentsConfig, orderId: string, who: { token?: string | null; principal?: Principal | null }, orderPaymentId?: unknown) {
   const client = requireClient(cfg);
   getOrder(db, orderId, who); // authorisation
-  const pay = db.query("SELECT * FROM order_payments WHERE order_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(orderId) as Record<string, any> | null;
+  if (orderPaymentId !== undefined && (typeof orderPaymentId !== "string" || !orderPaymentId)) throw invalid("order_payment_id must be a nonempty string");
+  const pay = (orderPaymentId === undefined
+    ? db.query("SELECT * FROM order_payments WHERE order_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(orderId)
+    : db.query("SELECT * FROM order_payments WHERE id = ? AND order_id = ?").get(orderPaymentId, orderId)) as Record<string, any> | null;
+  if (orderPaymentId !== undefined) {
+    if (!pay) throw notFound("order payment not found");
+    if (!pay.pey_qr_id && !pay.pey_transaction_id && !pay.pey_link_id) throw conflict("this attempt has no Pey reference to refresh", "PAYMENT_REFERENCE_UNAVAILABLE");
+  }
   if (pay) {
     if (pay.method === "PN" && pay.pey_transaction_id) await verifyOrderTx(db, client, pay.id, pay.pey_transaction_id);
     if (pay.method === "QR" && pay.pey_qr_id) for (const t of await client.listQrTransactions(pay.pey_qr_id)) if (t.status === "PAID") await verifyOrderTx(db, client, pay.id, t.id);
@@ -1008,14 +1023,9 @@ export function setOrderFulfillment(db: DB, p: Principal, orderId: string, body:
     if (canSee(db, o, { principal: p }) !== "MERCHANT") throw notFound("order not found");
     if (o.status !== "PAID") throw conflict("sólo los pedidos con pago confirmado se preparan o entregan", "INVALID_STATE");
     const cur = db.query("SELECT status FROM order_fulfillment WHERE order_id = ?").get(orderId) as { status: string } | null;
-    if (cur) {
-      if (cur.status === status) return { order_id: orderId, status, unchanged: true }; // idempotente
-      if (cur.status === "DELIVERED") throw conflict("el pedido ya fue entregado", "INVALID_STATE");
-      if (status === "DELIVERED" && cur.status !== "READY") throw conflict("marca el pedido como LISTO antes de entregarlo", "INVALID_STATE");
-      if (status === "READY" && cur.status !== "PREPARING") throw conflict("el pedido ya está listo", "INVALID_STATE");
-    } else if (status !== "PREPARING") {
-      throw conflict("empieza la preparación antes de marcar el pedido", "INVALID_STATE");
-    }
+    if (cur?.status === status) return { order_id: orderId, status, unchanged: true };
+    const previousStatus = { PREPARING: null, READY: "PREPARING", DELIVERED: "READY" }[status];
+    if ((cur?.status ?? null) !== previousStatus) throw conflict("el estado de entrega debe avanzar de preparación a listo y después a entregado", "INVALID_STATE");
     const now = nowIso();
     db.query(
       `INSERT INTO order_fulfillment (order_id, status, set_by, updated_at) VALUES (?, ?, ?, ?)
@@ -1030,6 +1040,11 @@ export function setOrderFulfillment(db: DB, p: Principal, orderId: string, body:
 export function orderReceipt(db: DB, orderId: string, who: { token?: string | null; principal?: Principal | null }) {
   const v = getOrder(db, orderId, who) as ReturnType<typeof publicView> & { payment: Record<string, any> | null };
   if (v.status !== "PAID" || !v.payment?.settlement) throw conflict("receipts exist only for paid orders", "INVALID_STATE");
+  const settlements = db.query(
+    `SELECT t.transaction_id, t.amount_cents, t.payment_method, t.date_paid, p.method, p.payout_route
+     FROM order_payments p JOIN order_transactions t ON t.order_payment_id = p.id
+     WHERE p.order_id = ? AND t.role = 'SETTLEMENT' ORDER BY t.rowid`,
+  ).all(orderId);
   const receipt = {
     schema: "isymarket.order-receipt/v1",
     live: v.payment.live,
@@ -1041,6 +1056,8 @@ export function orderReceipt(db: DB, orderId: string, who: { token?: string | nu
     method: v.payment.method,
     payout_route: v.payment.payout_route,
     pey: { transaction_id: v.payment.settlement.transaction_id, payment_method: v.payment.settlement.payment_method, date_paid: v.payment.settlement.date_paid },
+    // Existing single-payment receipts keep the same canonical content and digest.
+    ...(settlements.length > 1 ? { settlements } : {}),
   };
   return { receipt, receipt_sha256: sha256Hex(canonical(receipt)) };
 }
