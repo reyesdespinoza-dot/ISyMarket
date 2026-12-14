@@ -6,7 +6,7 @@ Repositorio independiente (no depende del monorepo ISyCo). Lee esto antes de toc
 ```
 bun install                     # sólo devDependencies (typescript, bun-types)
 bun test                        # todas las pruebas; deben pasar antes de cada commit
-bunx tsc --noEmit               # tipos; debe salir limpio
+bunx tsc --noEmit              # tipos; debe salir limpio
 bun run scripts/demo_slice.ts   # E2E HTTP real; escribe evidence/phase1_slice/*.json
 ISYMARKET_DEV_SIGNUP=1 bun run src/api/main.ts   # servidor en 127.0.0.1:8787 (MCP HTTP en /mcp)
 ISYMARKET_DB=… ISYMARKET_TOKEN=ism_… bun run src/mcp/stdio.ts   # MCP stdio (logs sólo a stderr)
@@ -28,6 +28,18 @@ scripts/security_evidence.sh [dir]   # todas las compuertas de seguridad + evide
 
 ## Evidencia
 Niveles: HYPOTHESIS · OBSERVED · VERIFIED (prueba automatizada) · DEMONSTRATED (demo reproducible con evidencia en `evidence/`). No subas el nivel de una propiedad sin la prueba. Estado actual: `docs/THREAT_MODEL.md`.
+
+## Cierre obligatorio de cada tarea
+Antes de enviar una respuesta final al usuario:
+
+1. Revisa `git status --short`, `git diff` y `git diff --cached`. Distingue los cambios de esta tarea de los cambios previos del usuario u otros agentes. No incluyas cambios ajenos, secretos, archivos `.env`, cachés, dependencias ni artefactos no solicitados.
+2. Valida los cambios con las comprobaciones pertinentes. Para cambios de código, ejecuta las pruebas requeridas arriba; `bun test` debe pasar antes de cada commit y `bunx tsc --noEmit` debe estar limpio cuando corresponda.
+3. Si la tarea modificó archivos, crea un commit con un mensaje claro. Añade al staging sólo los archivos de esta tarea; nunca hagas un commit vacío ni dejes cambios propios sin commit. En un espacio de trabajo compartido, el agente coordinador debe revisar e incluir los cambios de los agentes delegados antes de cerrar.
+4. Después del commit, verifica su SHA y que incluya los cambios previstos. Vuelve a revisar el estado para confirmar que no quedaron cambios propios de la tarea sin guardar. No subas cambios preexistentes del usuario.
+5. Guarda el estado final del proyecto en ISyMem mediante la integración o destino configurado para este proyecto. Verifica que el guardado terminó y conserva su referencia o ubicación. Nunca guardes secretos en ISyMem.
+6. Responde sólo después de completar y verificar el commit y el guardado en ISyMem. Informa en la respuesta el SHA del commit y la referencia de ISyMem.
+
+Si no hubo cambios de archivos, no crees un commit vacío; indica que no hacía falta crear uno y verifica si correspondía guardar un punto de control en ISyMem. Si no puedes crear el commit o la integración de ISyMem no está configurada, bloqueada o no confirma el guardado, no afirmes que la tarea quedó completamente guardada: informa con precisión qué paso falló, qué cambios siguen pendientes y cualquier SHA que sí se haya creado. No inventes una integración, ubicación ni resultado de guardado.
 
 ## Mapa
 `docs/ARCHITECTURE.md` (módulos, estados) · `docs/API.md` · `docs/MCP.md` · `docs/PAYMENTS.md` · `docs/ESCROW.md` · `docs/ACCEPTANCE.md` · `docs/HACKATHON.md` · `docs/ROADMAP.md` · `docs/RESEARCH.md` (fuentes) · `docs/adr/` · `docs/LOG.md` (decisiones, fallos, limitaciones).
