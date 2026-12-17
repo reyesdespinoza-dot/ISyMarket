@@ -31,7 +31,7 @@ Niveles: HYPOTHESIS · OBSERVED · VERIFIED (prueba automatizada) · DEMONSTRATE
 
 ## Hashes, expediente y grafo semántico
 
-- El grafo transversal canónico vive en `reyesdespinoza-dot/centro-de-control/GRAFO-SEMANTICO-PROYECTOS.md`. Antes de cerrar una tarea, evalúa si cambió el estado de un proyecto o la evidencia de una relación; actualiza el grafo si corresponde y registra cuando no hubo cambio semántico.
+- El grafo transversal canónico vive en un repositorio privado del equipo. Antes de cerrar una tarea, evalúa si cambió el estado de un proyecto o la evidencia de una relación; actualiza el grafo si corresponde y registra cuando no hubo cambio semántico.
 - Cada nodo y relación del grafo incluye el proyecto o componente, el tipo de relación, estado `CONFIRMADA`, `HIPÓTESIS` o `POR VERIFICAR`, fuentes concretas (ruta y SHA del archivo o commit) y fecha de revisión. Una semejanza de tema no demuestra dependencia de código. No inventes relaciones ni incluyas datos personales o secretos.
 - Para cada snapshot, exportación o entrega guardada en ISyMem, crea un manifiesto `SHA256SUMS` con el SHA-256 de cada archivo incluido. Excluye `.git`, secretos, `.env`, dependencias, cachés y el propio manifiesto. Guarda también el hash del manifiesto en el expediente o metadatos y verifica los archivos después de copiarlos.
 - Calcula SHA-256 con `sha256sum`, `shasum -a 256` o `Get-FileHash -Algorithm SHA256`, según el entorno. El SHA del commit de Git identifica una revisión; no sustituye al SHA-256 de los archivos.
